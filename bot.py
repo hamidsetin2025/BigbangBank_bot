@@ -43,6 +43,8 @@ def reg_user(uid):
         save_data(USERS_DB, users)
 
 def unjoined(uid):
+    if uid == ADMIN_ID:
+        return []
     res = []
     for ch in get_locks():
         try:
@@ -159,6 +161,16 @@ def send_subj_menu(chat_id, first_name=None):
     )
     bot.send_message(chat_id, f"{prefix}درس را انتخاب کن:", reply_markup=kb)
 
+def open_full_admin_view(chat_id, user_id, first_name=None):
+    if user_id == ADMIN_ID:
+        send_subj_menu(chat_id, first_name)
+        send_stats_menu(chat_id)
+        send_locks_menu(chat_id)
+        send_delfile_menu(chat_id)
+        send_admin_menu(chat_id)
+    else:
+        send_subj_menu(chat_id, first_name)
+
 def send_grade_menu(chat_id, subj):
     kb = types.InlineKeyboardMarkup(row_width=1)
     for gk, gt in GRADES.items():
@@ -200,14 +212,14 @@ def on_start(m):
     if miss:
         send_force_join(m.chat.id, miss, check_cb="check_start")
         return
-    send_subj_menu(m.chat.id, m.from_user.first_name)
+    open_full_admin_view(m.chat.id, m.from_user.id, m.from_user.first_name)
 
 @bot.message_handler(commands=["admin", "panel"])
 def on_admin(m):
     if m.from_user.id != ADMIN_ID:
         return
     pending_admin.pop(m.from_user.id, None)
-    send_admin_menu(m.chat.id)
+    open_full_admin_view(m.chat.id, m.from_user.id)
 
 @bot.message_handler(commands=["cancel"])
 def on_cancel(m):
@@ -302,7 +314,7 @@ def on_callback(call):
                 send_force_join(call.message.chat.id, miss, check_cb="check_start", msg_id=call.message.message_id)
                 return
             bot.answer_callback_query(call.id, "عضویتت تایید شد ✅")
-            send_subj_menu(call.message.chat.id, call.from_user.first_name)
+            open_full_admin_view(call.message.chat.id, call.from_user.id, call.from_user.first_name)
         elif d == "back_subj":
             miss = unjoined(call.from_user.id)
             if miss:
@@ -336,7 +348,7 @@ def on_callback(call):
             if act == "panel":
                 pending_admin.pop(call.from_user.id, None)
                 bot.answer_callback_query(call.id)
-                send_admin_menu(call.message.chat.id, call.message.message_id)
+                open_full_admin_view(call.message.chat.id, call.from_user.id)
             elif act == "stats":
                 bot.answer_callback_query(call.id)
                 send_stats_menu(call.message.chat.id, call.message.message_id)
@@ -395,29 +407,4 @@ def on_callback(call):
             bot.answer_callback_query(call.id, "حذف شد.")
             send_locks_menu(call.message.chat.id, call.message.message_id)
         elif d.startswith("add_subj:"):
-            if call.from_user.id != ADMIN_ID:
-                return
-            sk = d.split(":", 1)[1]
-            pending_admin[call.from_user.id] = {"step": "waiting_grade", "subject": sk}
-            kb = types.InlineKeyboardMarkup(row_width=1)
-            for gk, gt in GRADES.items():
-                kb.add(types.InlineKeyboardButton(gt, callback_data=f"add_grade:{gk}"))
-            bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, f"مرحله ۲/۴ — {SUBJECTS[sk]} انتخاب شد. پایه را بزن:", reply_markup=kb)
-        elif d.startswith("add_grade:"):
-            if call.from_user.id != ADMIN_ID or call.from_user.id not in pending_admin:
-                return
-            gk = d.split(":", 1)[1]
-            pending_admin[call.from_user.id]["grade"] = gk
-            pending_admin[call.from_user.id]["step"] = "waiting_file"
-            bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, f"مرحله ۳/۴ — {GRADES[gk]} انتخاب شد. فایل را بفرست:")
-        elif d.startswith("dl:") or d.startswith("check_dl:"):
-            deliver_file(call, d.split(":", 1)[1])
-    except Exception as e:
-        print("callback err:", e)
-        bot.answer_callback_query(call.id, "خطا رخ داد.")
-
-if __name__ == "__main__":
-    print("Bot is running...")
-    bot.infinity_polling(skip_pending=True, timeout=60, long_polling_timeout=60)
+            if call.from
