@@ -206,4 +206,25 @@ def on_start(m):
 def on_admin(m):
     if m.from_user.id != ADMIN_ID:
         return
-    pending_admin.pop(m.from_user.id,
+    pending_admin.pop(m.from_user.id, None)
+    send_admin_menu(m.chat.id)
+
+@bot.message_handler(commands=["cancel"])
+def on_cancel(m):
+    pending_admin.pop(m.from_user.id, None)
+    bot.reply_to(m, "لغو شد.")
+
+@bot.message_handler(commands=["addfile"])
+def on_addfile_cmd(m):
+    if m.from_user.id != ADMIN_ID:
+        return
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("🧬 زیست", callback_data="add_subj:bio"),
+        types.InlineKeyboardButton("🧪 شیمی", callback_data="add_subj:chem"),
+    )
+    pending_admin[m.from_user.id] = {"step": "waiting_subject"}
+    bot.reply_to(m, "مرحله ۱/۴ — درس را انتخاب کن:", reply_markup=kb)
+
+@bot.message_handler(
+    func=lambda m: m.from_user.id in pending
