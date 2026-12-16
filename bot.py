@@ -71,6 +71,32 @@ def send_force_join(chat_id, miss, check_cb="check_start", msg_id=None):
             pass
     bot.send_message(chat_id, txt, reply_markup=kb)
 
+def build_full_admin_text():
+    users = load_data(USERS_DB, [])
+    files = load_data(FILES_DB, {})
+    locks = get_locks()
+    bio = sum(1 for v in files.values() if v.get("subject") == "bio")
+    chem = sum(1 for v in files.values() if v.get("subject") == "chem")
+
+    lock_lines = [f"  {i+1}. {c['title']} ({c['chat_id']})" for i, c in enumerate(locks)] or ["  هیچ کانالی قفل نیست."]
+    file_lines = []
+    for fid, info in list(files.items())[:10]:
+        s_lbl = SUBJECTS.get(info.get("subject", ""), info.get("subject", ""))
+        g_lbl = GRADES.get(info.get("grade", ""), info.get("grade", ""))
+        file_lines.append(f"  • [{fid}] {info.get('title', 'بدون عنوان')} ({s_lbl} - {g_lbl})")
+    if len(files) > 10:
+        file_lines.append(f"  ... و {len(files) - 10} فایل دیگر")
+    if not file_lines:
+        file_lines.append("  هیچ فایلی ثبت نشده است.")
+
+    return (
+        "🛠 پنل کامل مدیریت ربات\n\n"
+        f"👥 کاربران: {len(users)}\n"
+        f"📁 فایل‌ها: {len(files)} (زیست: {bio} | شیمی: {chem})\n"
+        f"🔒 کانال‌های قفل ({len(locks)}):\n" + "\n".join(lock_lines) + "\n\n"
+        "📄 فایل‌های ثبت‌شده:\n" + "\n".join(file_lines)
+    )
+
 def send_admin_menu(chat_id, msg_id=None):
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.add(
@@ -78,11 +104,14 @@ def send_admin_menu(chat_id, msg_id=None):
         types.InlineKeyboardButton("🗑 حذف فایل", callback_data="adm:delfile_menu"),
     )
     kb.add(
-        types.InlineKeyboardButton("📊 آمار", callback_data="adm:stats"),
-        types.InlineKeyboardButton("🔒 قفل اجباری", callback_data="adm:locks"),
+        types.InlineKeyboardButton("➕ قفل جدید", callback_data="adm:addlock"),
+        types.InlineKeyboardButton("🗑 حذف قفل", callback_data="adm:dellock_menu"),
     )
-    kb.add(types.InlineKeyboardButton("📚 منوی کاربری", callback_data="back_subj"))
-    txt = "🛠 پنل مدیریت ربات:\nیکی از گزینه‌ها را انتخاب کن:"
+    kb.add(
+        types.InlineKeyboardButton("🔄 بروزرسانی پنل", callback_data="adm:panel"),
+        types.InlineKeyboardButton("📚 منوی کاربری", callback_data="back_subj"),
+    )
+    txt = build_full_admin_text()
     if msg_id:
         try:
             bot.edit_message_text(txt, chat_id, msg_id, reply_markup=kb)
@@ -162,14 +191,9 @@ def send_subj_menu(chat_id, first_name=None):
     bot.send_message(chat_id, f"{prefix}درس را انتخاب کن:", reply_markup=kb)
 
 def open_full_admin_view(chat_id, user_id, first_name=None):
+    send_subj_menu(chat_id, first_name)
     if user_id == ADMIN_ID:
-        send_subj_menu(chat_id, first_name)
-        send_stats_menu(chat_id)
-        send_locks_menu(chat_id)
-        send_delfile_menu(chat_id)
         send_admin_menu(chat_id)
-    else:
-        send_subj_menu(chat_id, first_name)
 
 def send_grade_menu(chat_id, subj):
     kb = types.InlineKeyboardMarkup(row_width=1)
@@ -219,7 +243,7 @@ def on_admin(m):
     if m.from_user.id != ADMIN_ID:
         return
     pending_admin.pop(m.from_user.id, None)
-    open_full_admin_view(m.chat.id, m.from_user.id)
+    send_admin_menu(m.chat.id)
 
 @bot.message_handler(commands=["cancel"])
 def on_cancel(m):
@@ -348,7 +372,7 @@ def on_callback(call):
             if act == "panel":
                 pending_admin.pop(call.from_user.id, None)
                 bot.answer_callback_query(call.id)
-                open_full_admin_view(call.message.chat.id, call.from_user.id)
+                send_admin_menu(call.message.chat.id, call.message.message_id)
             elif act == "stats":
                 bot.answer_callback_query(call.id)
                 send_stats_menu(call.message.chat.id, call.message.message_id)
@@ -369,42 +393,3 @@ def on_callback(call):
                     kb.add(types.InlineKeyboardButton(f"❌ {c['title']} ({c['chat_id']})", callback_data=f"dellock:{i}"))
                 kb.add(types.InlineKeyboardButton("🔙 بازگشت", callback_data="adm:locks"))
                 bot.answer_callback_query(call.id)
-                bot.edit_message_text("کدام کانال حذف شود؟", call.message.chat.id, call.message.message_id, reply_markup=kb)
-            elif act == "addfile":
-                kb = types.InlineKeyboardMarkup(row_width=2)
-                kb.add(
-                    types.InlineKeyboardButton("🧬 زیست", callback_data="add_subj:bio"),
-                    types.InlineKeyboardButton("🧪 شیمی", callback_data="add_subj:chem"),
-                )
-                pending_admin[call.from_user.id] = {"step": "waiting_subject"}
-                bot.answer_callback_query(call.id)
-                bot.send_message(call.message.chat.id, "مرحله ۱/۴ — درس را انتخاب کن:", reply_markup=kb)
-        elif d.startswith("delfile:"):
-            if call.from_user.id != ADMIN_ID:
-                return
-            fid = d.split(":", 1)[1]
-            files = load_data(FILES_DB, {})
-            removed = files.pop(fid, None)
-            if removed is not None:
-                save_data(FILES_DB, files)
-                if removed.get("message_id"):
-                    try:
-                        bot.delete_message(STORAGE_CHANNEL, removed["message_id"])
-                    except Exception as e:
-                        print("delete_message err:", e)
-                bot.answer_callback_query(call.id, "فایل حذف شد ✅")
-            else:
-                bot.answer_callback_query(call.id, "فایل پیدا نشد.", show_alert=True)
-            send_delfile_menu(call.message.chat.id, call.message.message_id)
-        elif d.startswith("dellock:"):
-            if call.from_user.id != ADMIN_ID:
-                return
-            idx = int(d.split(":", 1)[1])
-            chs = get_locks()
-            if 0 <= idx < len(chs):
-                chs.pop(idx)
-                save_data(LOCKS_DB, chs)
-            bot.answer_callback_query(call.id, "حذف شد.")
-            send_locks_menu(call.message.chat.id, call.message.message_id)
-        elif d.startswith("add_subj:"):
-            if call.from
