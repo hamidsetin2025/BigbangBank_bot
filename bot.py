@@ -393,3 +393,67 @@ def on_callback(call):
                     kb.add(types.InlineKeyboardButton(f"❌ {c['title']} ({c['chat_id']})", callback_data=f"dellock:{i}"))
                 kb.add(types.InlineKeyboardButton("🔙 بازگشت", callback_data="adm:locks"))
                 bot.answer_callback_query(call.id)
+                bot.edit_message_text("کدام کانال حذف شود؟", call.message.chat.id, call.message.message_id, reply_markup=kb)
+            elif act == "addfile":
+                kb = types.InlineKeyboardMarkup(row_width=2)
+                kb.add(
+                    types.InlineKeyboardButton("🧬 زیست", callback_data="add_subj:bio"),
+                    types.InlineKeyboardButton("🧪 شیمی", callback_data="add_subj:chem"),
+                )
+                pending_admin[call.from_user.id] = {"step": "waiting_subject"}
+                bot.answer_callback_query(call.id)
+                bot.send_message(call.message.chat.id, "مرحله ۱/۴ — درس را انتخاب کن:", reply_markup=kb)
+        elif d.startswith("delfile:"):
+            if call.from_user.id != ADMIN_ID:
+                return
+            fid = d.split(":", 1)[1]
+            files = load_data(FILES_DB, {})
+            removed = files.pop(fid, None)
+            if removed is not None:
+                save_data(FILES_DB, files)
+                if removed.get("message_id"):
+                    try:
+                        bot.delete_message(STORAGE_CHANNEL, removed["message_id"])
+                    except Exception as e:
+                        print("delete_message err:", e)
+                bot.answer_callback_query(call.id, "فایل حذف شد ✅")
+            else:
+                bot.answer_callback_query(call.id, "فایل پیدا نشد.", show_alert=True)
+            send_delfile_menu(call.message.chat.id, call.message.message_id)
+        elif d.startswith("dellock:"):
+            if call.from_user.id != ADMIN_ID:
+                return
+            idx = int(d.split(":", 1)[1])
+            chs = get_locks()
+            if 0 <= idx < len(chs):
+                chs.pop(idx)
+                save_data(LOCKS_DB, chs)
+            bot.answer_callback_query(call.id, "حذف شد.")
+            send_locks_menu(call.message.chat.id, call.message.message_id)
+        elif d.startswith("add_subj:"):
+            if call.from_user.id != ADMIN_ID:
+                return
+            sk = d.split(":", 1)[1]
+            pending_admin[call.from_user.id] = {"step": "waiting_grade", "subject": sk}
+            kb = types.InlineKeyboardMarkup(row_width=1)
+            for gk, gt in GRADES.items():
+                kb.add(types.InlineKeyboardButton(gt, callback_data=f"add_grade:{gk}"))
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, f"مرحله ۲/۴ — {SUBJECTS[sk]} انتخاب شد. پایه را بزن:", reply_markup=kb)
+        elif d.startswith("add_grade:"):
+            if call.from_user.id != ADMIN_ID or call.from_user.id not in pending_admin:
+                return
+            gk = d.split(":", 1)[1]
+            pending_admin[call.from_user.id]["grade"] = gk
+            pending_admin[call.from_user.id]["step"] = "waiting_file"
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, f"مرحله ۳/۴ — {GRADES[gk]} انتخاب شد. فایل را بفرست:")
+        elif d.startswith("dl:") or d.startswith("check_dl:"):
+            deliver_file(call, d.split(":", 1)[1])
+    except Exception as e:
+        print("callback err:", e)
+        bot.answer_callback_query(call.id, "خطا رخ داد.")
+
+if __name__ == "__main__":
+    print("Bot is running...")
+    bot.infinity_polling(skip_pending=True, timeout=60, long_polling_timeout=60)
