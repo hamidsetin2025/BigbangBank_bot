@@ -6,7 +6,7 @@ import telebot
 from telebot import types
 
 # --- تنظیمات اصلی ---
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+BOT_TOKEN = os.environ.get("9258699681:AAHdJbs22R1bDAhmxWzr9z-TP_3Ry2mta6A", "").strip()
 if not BOT_TOKEN:
     raise RuntimeError("متغیر محیطی BOT_TOKEN تنظیم نشده است.")
 
