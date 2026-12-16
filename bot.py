@@ -411,4 +411,13 @@ def on_callback(call):
             pending_admin[call.from_user.id]["grade"] = gk
             pending_admin[call.from_user.id]["step"] = "waiting_file"
             bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id,
+            bot.send_message(call.message.chat.id, f"مرحله ۳/۴ — {GRADES[gk]} انتخاب شد. فایل را بفرست:")
+        elif d.startswith("dl:") or d.startswith("check_dl:"):
+            deliver_file(call, d.split(":", 1)[1])
+    except Exception as e:
+        print("callback err:", e)
+        bot.answer_callback_query(call.id, "خطا رخ داد.")
+
+if __name__ == "__main__":
+    print("Bot is running...")
+    bot.infinity_polling(skip_pending=True, timeout=60, long_polling_timeout=60)
