@@ -1,381 +1,149 @@
-﻿import json, os, telebot
+import json
+import os
+import threading
+import time
+import telebot
 from telebot import types
 
-TOKEN = os.getenv("BOT_TOKEN", "9258699681:AAEEuN91pvKiKy9JCrP5L-nFlGDflDnv4ns")
+# --- تنظیمات اصلی ---
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+if not BOT_TOKEN:
+    raise RuntimeError("متغیر محیطی BOT_TOKEN تنظیم نشده است.")
+
 ADMIN_ID = 6202317657
-STORAGE_CHANNEL = -1002894769034
+STORAGE_CHANNEL_ID = -1002894769034
 
-FILES_DB = "testbank_chapters_db.json"
-USERS_DB = "users_db.json"
-LOCKS_DB = "locked_channels_db.json"
+CHAPTERS_DB_FILE = "testbank_chapters_db.json"
+USERS_DB_FILE = "users_db.json"
+CHANNELS_DB_FILE = "locked_channels_db.json"
 
-DEFAULT_LOCKS = [{"title": "بیگ بنگ زیست", "chat_id": -1004467398773, "url": "https://t.me/Bigbangzist"}]
-SUBJECTS = {"bio": "🧬 زیست", "chem": "🧪 شیمی"}
-GRADES = {"10": "پایه دهم", "11": "پایه یازدهم", "12": "پایه دوازدهم"}
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
+DB_LOCK = threading.Lock()
 
-bot = telebot.TeleBot(TOKEN)
-pending_admin = {}
+# وضعیت چندمرحله‌ای ادمین
+# UPLOAD_STATES[admin_id] = {"step": "title" | "subject" | "grade" | "file", "data": {...}}
+UPLOAD_STATES = {}
+# CHANNEL_STATES[admin_id] = "add_channel" | None
+CHANNEL_STATES = {}
 
-def load_data(path, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            d = json.load(f)
-            return d if isinstance(d, type(default)) else default
-    except Exception:
-        return default
 
-def save_data(path, data):
-    with open(path, "w", encoding="utf-8") as f:
+# --- توابع مدیریت فایل‌های JSON ---
+def load_json(filepath, default_value):
+    with DB_LOCK:
+        if not os.path.exists(filepath):
+            save_json_unlocked(filepath, default_value)
+            return json.loads(json.dumps(default_value))
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            print(f"خطا در خواندن {filepath}: {e}")
+            return json.loads(json.dumps(default_value))
+
+
+def save_json_unlocked(filepath, data):
+    tmp_path = f"{filepath}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, filepath)
 
-def get_locks():
-    if not os.path.exists(LOCKS_DB):
-        save_data(LOCKS_DB, DEFAULT_LOCKS)
-        return list(DEFAULT_LOCKS)
-    return load_data(LOCKS_DB, [])
 
-def reg_user(uid):
-    users = load_data(USERS_DB, [])
+def save_json(filepath, data):
+    with DB_LOCK:
+        save_json_unlocked(filepath, data)
+
+
+def register_user(user_id):
+    users = load_json(USERS_DB_FILE, [])
+    uid = int(user_id)
     if uid not in users:
         users.append(uid)
-        save_data(USERS_DB, users)
+        save_json(USERS_DB_FILE, users)
 
-def unjoined(uid):
-    res = []
-    for ch in get_locks():
+
+def get_locked_channels():
+    channels = load_json(CHANNELS_DB_FILE, [])
+    return channels if isinstance(channels, list) else []
+
+
+def save_locked_channels(channels):
+    save_json(CHANNELS_DB_FILE, channels)
+
+
+def normalize_channel(raw_text):
+    text = raw_text.strip()
+    if text.startswith("https://t.me/"):
+        text = "@" + text.replace("https://t.me/", "", 1).split("/")[0].lstrip("@")
+    elif text.startswith("http://t.me/"):
+        text = "@" + text.replace("http://t.me/", "", 1).split("/")[0].lstrip("@")
+    elif text.startswith("@"):
+        pass
+    else:
         try:
-            m = bot.get_chat_member(ch["chat_id"], uid)
-            if m.status not in ("creator", "administrator", "member", "restricted"):
-                res.append(ch)
+            int(text)
+        except ValueError:
+            text = "@" + text
+    return text
+
+
+def channel_url(channel_item):
+    ch = str(channel_item).strip()
+    if ch.startswith("@"):
+        return f"https://t.me/{ch[1:]}"
+    if ch.startswith("-100"):
+        return f"https://t.me/c/{ch[4:]}/1"
+    return "https://t.me/"
+
+
+# --- بررسی عضویت اجباری ---
+def check_force_join(user_id):
+    if int(user_id) == ADMIN_ID:
+        return True, []
+
+    channels = get_locked_channels()
+    not_joined = []
+
+    for ch in channels:
+        target = int(ch) if str(ch).lstrip("-").isdigit() else ch
+        try:
+            member = bot.get_chat_member(target, user_id)
+            if member.status not in ("member", "administrator", "creator"):
+                not_joined.append(ch)
         except Exception as e:
-            print("get_chat_member err:", e)
-            res.append(ch)
-    return res
+            print(f"خطا در بررسی عضویت کانال {ch}: {e}")
+            not_joined.append(ch)
 
-def send_force_join(chat_id, miss, check_cb="check_start", msg_id=None):
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    for c in miss:
-        if c.get("url"):
-            kb.add(types.InlineKeyboardButton(f"📢 عضویت در {c['title']}", url=c["url"]))
-    kb.add(types.InlineKeyboardButton("✅ عضو شدم، بررسی مجدد", callback_data=check_cb))
-    txt = "🔒 برای استفاده از ربات، ابتدا در کانال‌های زیر عضو شو و سپس دکمه تایید را بزن:"
-    if msg_id:
-        try:
-            bot.edit_message_text(txt, chat_id, msg_id, reply_markup=kb)
-            return
-        except Exception:
-            pass
-    bot.send_message(chat_id, txt, reply_markup=kb)
+    return len(not_joined) == 0, not_joined
 
-def send_admin_menu(chat_id, msg_id=None):
-    kb = types.InlineKeyboardMarkup(row_width=2)
-    kb.add(
-        types.InlineKeyboardButton("➕ اضافه کردن فایل", callback_data="adm:addfile"),
-        types.InlineKeyboardButton("📊 آمار", callback_data="adm:stats"),
+
+def send_force_join_message(chat_id, not_joined):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for idx, ch in enumerate(not_joined, start=1):
+        label = ch if str(ch).startswith("@") else f"کانال {idx}"
+        markup.add(types.InlineKeyboardButton(f"📢 عضویت در {label}", url=channel_url(ch)))
+    markup.add(types.InlineKeyboardButton("✅ عضو شدم، بررسی مجدد", callback_data="check_joined"))
+
+    bot.send_message(
+        chat_id,
+        "⚠️ برای استفاده از ربات، ابتدا در کانال‌های زیر عضو شوید و سپس دکمه <b>«عضو شدم، بررسی مجدد»</b> را بزنید:",
+        reply_markup=markup,
     )
-    kb.add(
-        types.InlineKeyboardButton("🔒 قفل اجباری", callback_data="adm:locks"),
-        types.InlineKeyboardButton("📚 منوی کاربری", callback_data="back_subj"),
+
+
+# --- منوها ---
+def main_menu_markup(user_id):
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    markup.row("📚 بانک سوال", "📊 راهنما")
+    if int(user_id) == ADMIN_ID:
+        markup.row("🛠 پنل ادمین")
+    return markup
+
+
+def admin_panel_markup():
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("➕ آپلود فایل", callback_data="admin_upload"),
+        types.InlineKeyboardButton("🗑 حذف فایل", callback_data="admin_delete_file"),
     )
-    txt = "🛠 پنل مدیریت ربات:\nیکی از گزینه‌ها را انتخاب کن:"
-    if msg_id:
-        try:
-            bot.edit_message_text(txt, chat_id, msg_id, reply_markup=kb)
-            return
-        except Exception:
-            pass
-    bot.send_message(chat_id, txt, reply_markup=kb)
-
-def send_locks_menu(chat_id, msg_id=None):
-    chs = get_locks()
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    kb.add(types.InlineKeyboardButton("➕ افزودن کانال قفل", callback_data="adm:addlock"))
-    if chs:
-        kb.add(types.InlineKeyboardButton("🗑 حذف کانال قفل", callback_data="adm:dellock_menu"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پنل", callback_data="adm:panel"))
-    lines = ["🔒 کانال‌های قفل اجباری:"] + ([f"{i+1}. {c['title']} ({c['chat_id']})" for i, c in enumerate(chs)] if chs else ["هیچ کانالی قفل نیست."])
-    txt = "\n".join(lines)
-    if msg_id:
-        try:
-            bot.edit_message_text(txt, chat_id, msg_id, reply_markup=kb)
-            return
-        except Exception:
-            pass
-    bot.send_message(chat_id, txt, reply_markup=kb)
-
-def send_stats_menu(chat_id, msg_id=None):
-    users = load_data(USERS_DB, [])
-    files = load_data(FILES_DB, {})
-    locks = get_locks()
-    bio = sum(1 for v in files.values() if v.get("subject") == "bio")
-    chem = sum(1 for v in files.values() if v.get("subject") == "chem")
-    txt = (
-        f"📊 آمار ربات\n\n"
-        f"👥 کاربران: {len(users)}\n"
-        f"📁 کل فایل‌ها: {len(files)} (زیست: {bio} | شیمی: {chem})\n"
-        f"🔒 کانال‌های قفل: {len(locks)}"
-    )
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    kb.add(types.InlineKeyboardButton("🔄 بروزرسانی", callback_data="adm:stats"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پنل", callback_data="adm:panel"))
-    if msg_id:
-        try:
-            bot.edit_message_text(txt, chat_id, msg_id, reply_markup=kb)
-            return
-        except Exception:
-            pass
-    bot.send_message(chat_id, txt, reply_markup=kb)
-
-def send_subj_menu(chat_id, first_name=None):
-    prefix = f"سلام {first_name}! خوش آمدی.\n" if first_name else ""
-    kb = types.InlineKeyboardMarkup(row_width=2)
-    kb.add(
-        types.InlineKeyboardButton("🧬 زیست", callback_data="subj:bio"),
-        types.InlineKeyboardButton("🧪 شیمی", callback_data="subj:chem"),
-    )
-    bot.send_message(chat_id, f"{prefix}درس را انتخاب کن:", reply_markup=kb)
-
-def send_grade_menu(chat_id, subj):
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    for gk, gt in GRADES.items():
-        kb.add(types.InlineKeyboardButton(f"📘 {SUBJECTS[subj]} - {gt}", callback_data=f"grade:{subj}:{gk}"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت", callback_data="back_subj"))
-    bot.send_message(chat_id, f"{SUBJECTS[subj]} — پایه را انتخاب کن:", reply_markup=kb)
-
-def send_files_menu(chat_id, subj, grade):
-    files = load_data(FILES_DB, {})
-    matched = [(k, v) for k, v in files.items() if v.get("subject") == subj and v.get("grade") == grade]
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    if not matched:
-        kb.add(types.InlineKeyboardButton("🔙 بازگشت به پایه", callback_data=f"subj:{subj}"))
-        bot.send_message(chat_id, "هنوز فایلی برای این بخش ثبت نشده است.", reply_markup=kb)
-        return
-    for idx, (fid, info) in enumerate(matched, start=1):
-        kb.add(types.InlineKeyboardButton(f"{idx}. 📄 {info['title']}", callback_data=f"dl:{fid}"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پایه", callback_data=f"subj:{subj}"))
-    bot.send_message(chat_id, f"📚 {SUBJECTS[subj]} — {GRADES[grade]}\nفایل را انتخاب کن:", reply_markup=kb)
-
-def deliver_file(call, fkey):
-    files = load_data(FILES_DB, {})
-    info = files.get(fkey)
-    if not info:
-        bot.answer_callback_query(call.id, "فایل پیدا نشد.", show_alert=True)
-        return
-    miss = unjoined(call.from_user.id)
-    if miss:
-        bot.answer_callback_query(call.id, "ابتدا عضو کانال شو!", show_alert=True)
-        send_force_join(call.message.chat.id, miss, check_cb=f"check_dl:{fkey}")
-        return
-    bot.answer_callback_query(call.id, "در حال ارسال...")
-    bot.copy_message(call.message.chat.id, STORAGE_CHANNEL, info["message_id"])
-
-@bot.message_handler(commands=["start", "list"])
-def on_start(m):
-    reg_user(m.from_user.id)
-    miss = unjoined(m.from_user.id)
-    if miss:
-        send_force_join(m.chat.id, miss, check_cb="check_start")
-        return
-    send_subj_menu(m.chat.id, m.from_user.first_name)
-
-@bot.message_handler(commands=["admin", "panel"])
-def on_admin(m):
-    if m.from_user.id != ADMIN_ID:
-        return
-    pending_admin.pop(m.from_user.id, None)
-    send_admin_menu(m.chat.id)
-
-@bot.message_handler(commands=["cancel"])
-def on_cancel(m):
-    pending_admin.pop(m.from_user.id, None)
-    bot.reply_to(m, "لغو شد.")
-
-@bot.message_handler(commands=["addfile"])
-def on_addfile_cmd(m):
-    if m.from_user.id != ADMIN_ID:
-        return
-    kb = types.InlineKeyboardMarkup(row_width=2)
-    kb.add(
-        types.InlineKeyboardButton("🧬 زیست", callback_data="add_subj:bio"),
-        types.InlineKeyboardButton("🧪 شیمی", callback_data="add_subj:chem"),
-    )
-    pending_admin[m.from_user.id] = {"step": "waiting_subject"}
-    bot.reply_to(m, "مرحله ۱/۴ — درس را انتخاب کن:", reply_markup=kb)
-
-@bot.message_handler(
-    func=lambda m: m.from_user.id in pending_admin and pending_admin[m.from_user.id].get("step") == "waiting_file",
-    content_types=["document", "photo", "video", "audio"],
-)
-def on_file_received(m):
-    try:
-        fwd = bot.copy_message(STORAGE_CHANNEL, m.chat.id, m.message_id)
-        pending_admin[m.from_user.id]["step"] = "waiting_title"
-        pending_admin[m.from_user.id]["msg_id"] = fwd.message_id
-        bot.reply_to(m, "مرحله ۴/۴ — فایل ذخیره شد! حالا عنوان فصل را بفرست:")
-    except Exception as e:
-        bot.reply_to(m, f"خطا در انتقال فایل:\n{e}")
-
-@bot.message_handler(
-    func=lambda m: m.from_user.id in pending_admin and pending_admin[m.from_user.id].get("step") == "waiting_title",
-    content_types=["text"],
-)
-def on_title_received(m):
-    title = m.text.strip()
-    if not title:
-        bot.reply_to(m, "عنوان نمی‌تواند خالی باشد.")
-        return
-    st = pending_admin.pop(m.from_user.id)
-    files = load_data(FILES_DB, {})
-    nums = [int(k) for k in files.keys() if k.isdigit()]
-    new_k = str(max(nums) + 1) if nums else "1"
-    files[new_k] = {"title": title, "subject": st["subject"], "grade": st["grade"], "message_id": st["msg_id"]}
-    save_data(FILES_DB, files)
-    bot.reply_to(m, f"✅ ثبت شد: {SUBJECTS[st['subject']]} | {GRADES[st['grade']]} | {title}")
-
-@bot.message_handler(
-    func=lambda m: m.from_user.id == ADMIN_ID and m.from_user.id in pending_admin and pending_admin[m.from_user.id].get("step") == "adding_lock",
-    content_types=["text"],
-)
-def on_lock_received(m):
-    parts = [p.strip() for p in m.text.strip().split("|")]
-    target = parts[0]
-    try:
-        if target.startswith("@"):
-            info = bot.get_chat(target)
-            cid = info.id
-            title = parts[1] if len(parts) > 1 and parts[1] else (info.title or target)
-            url = f"https://t.me/{target.lstrip('@')}"
-        else:
-            cid = int(target)
-            info = bot.get_chat(cid)
-            title = parts[2] if len(parts) > 2 and parts[2] else (parts[1] if len(parts) > 1 and not parts[1].startswith("http") else (info.title or str(cid)))
-            url = next((p for p in parts[1:] if p.startswith("http")), None) or (f"https://t.me/{info.username}" if getattr(info, "username", None) else None)
-        pending_admin.pop(m.from_user.id, None)
-        chs = get_locks()
-        for c in chs:
-            if c["chat_id"] == cid:
-                c["title"] = title
-                if url:
-                    c["url"] = url
-                break
-        else:
-            chs.append({"title": title, "chat_id": cid, "url": url})
-        save_data(LOCKS_DB, chs)
-        bot.reply_to(m, f"✅ کانال قفل ثبت شد: {title} ({cid})")
-        send_locks_menu(m.chat.id)
-    except Exception as e:
-        bot.reply_to(m, f"❌ خطا:\n{e}\nفرمت نمونه: `@Bigbangzist | بیگ بنگ زیست` یا `-1001234567890 | https://t.me/link | نام`")
-
-@bot.callback_query_handler(func=lambda call: True)
-def on_callback(call):
-    d = call.data
-    try:
-        if d == "check_start":
-            reg_user(call.from_user.id)
-            miss = unjoined(call.from_user.id)
-            if miss:
-                bot.answer_callback_query(call.id, "هنوز عضو همه کانال‌ها نشدی!", show_alert=True)
-                send_force_join(call.message.chat.id, miss, check_cb="check_start", msg_id=call.message.message_id)
-                return
-            bot.answer_callback_query(call.id, "عضویتت تایید شد ✅")
-            send_subj_menu(call.message.chat.id, call.from_user.first_name)
-        elif d == "back_subj":
-            miss = unjoined(call.from_user.id)
-            if miss:
-                bot.answer_callback_query(call.id, "ابتدا عضو کانال‌ها شو!", show_alert=True)
-                send_force_join(call.message.chat.id, miss, check_cb="check_start")
-                return
-            bot.answer_callback_query(call.id)
-            send_subj_menu(call.message.chat.id)
-        elif d.startswith("subj:"):
-            miss = unjoined(call.from_user.id)
-            if miss:
-                bot.answer_callback_query(call.id, "ابتدا عضو کانال‌ها شو!", show_alert=True)
-                send_force_join(call.message.chat.id, miss, check_cb="check_start")
-                return
-            bot.answer_callback_query(call.id)
-            send_grade_menu(call.message.chat.id, d.split(":", 1)[1])
-        elif d.startswith("grade:"):
-            miss = unjoined(call.from_user.id)
-            if miss:
-                bot.answer_callback_query(call.id, "ابتدا عضو کانال‌ها شو!", show_alert=True)
-                send_force_join(call.message.chat.id, miss, check_cb="check_start")
-                return
-            _, s, g = d.split(":", 2)
-            bot.answer_callback_query(call.id)
-            send_files_menu(call.message.chat.id, s, g)
-        elif d.startswith("adm:"):
-            if call.from_user.id != ADMIN_ID:
-                bot.answer_callback_query(call.id, "غیرمجاز", show_alert=True)
-                return
-            act = d.split(":", 1)[1]
-            if act == "panel":
-                pending_admin.pop(call.from_user.id, None)
-                bot.answer_callback_query(call.id)
-                send_admin_menu(call.message.chat.id, call.message.message_id)
-            elif act == "stats":
-                bot.answer_callback_query(call.id)
-                send_stats_menu(call.message.chat.id, call.message.message_id)
-            elif act == "locks":
-                bot.answer_callback_query(call.id)
-                send_locks_menu(call.message.chat.id, call.message.message_id)
-            elif act == "addlock":
-                pending_admin[call.from_user.id] = {"step": "adding_lock"}
-                bot.answer_callback_query(call.id)
-                bot.send_message(call.message.chat.id, "کانال را بفرست (مثال: `@Bigbangzist | بیگ بنگ زیست` یا `-1001234567890 | https://t.me/link | نام`):")
-            elif act == "dellock_menu":
-                chs = get_locks()
-                kb = types.InlineKeyboardMarkup(row_width=1)
-                for i, c in enumerate(chs):
-                    kb.add(types.InlineKeyboardButton(f"❌ {c['title']} ({c['chat_id']})", callback_data=f"dellock:{i}"))
-                kb.add(types.InlineKeyboardButton("🔙 بازگشت", callback_data="adm:locks"))
-                bot.answer_callback_query(call.id)
-                bot.edit_message_text("کدام کانال حذف شود؟", call.message.chat.id, call.message.message_id, reply_markup=kb)
-            elif act == "addfile":
-                kb = types.InlineKeyboardMarkup(row_width=2)
-                kb.add(
-                    types.InlineKeyboardButton("🧬 زیست", callback_data="add_subj:bio"),
-                    types.InlineKeyboardButton("🧪 شیمی", callback_data="add_subj:chem"),
-                )
-                pending_admin[call.from_user.id] = {"step": "waiting_subject"}
-                bot.answer_callback_query(call.id)
-                bot.send_message(call.message.chat.id, "مرحله ۱/۴ — درس را انتخاب کن:", reply_markup=kb)
-        elif d.startswith("dellock:"):
-            if call.from_user.id != ADMIN_ID:
-                return
-            idx = int(d.split(":", 1)[1])
-            chs = get_locks()
-            if 0 <= idx < len(chs):
-                chs.pop(idx)
-                save_data(LOCKS_DB, chs)
-            bot.answer_callback_query(call.id, "حذف شد.")
-            send_locks_menu(call.message.chat.id, call.message.message_id)
-        elif d.startswith("add_subj:"):
-            if call.from_user.id != ADMIN_ID:
-                return
-            sk = d.split(":", 1)[1]
-            pending_admin[call.from_user.id] = {"step": "waiting_grade", "subject": sk}
-            kb = types.InlineKeyboardMarkup(row_width=1)
-            for gk, gt in GRADES.items():
-                kb.add(types.InlineKeyboardButton(gt, callback_data=f"add_grade:{gk}"))
-            bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, f"مرحله ۲/۴ — {SUBJECTS[sk]} انتخاب شد. پایه را بزن:", reply_markup=kb)
-        elif d.startswith("add_grade:"):
-            if call.from_user.id != ADMIN_ID or call.from_user.id not in pending_admin:
-                return
-            gk = d.split(":", 1)[1]
-            pending_admin[call.from_user.id]["grade"] = gk
-            pending_admin[call.from_user.id]["step"] = "waiting_file"
-            bot.answer_callback_query(call.id)
-            bot.send_message(call.message.chat.id, f"مرحله ۳/۴ — {GRADES[gk]} انتخاب شد. فایل را بفرست:")
-        elif d.startswith("dl:") or d.startswith("check_dl:"):
-            deliver_file(call, d.split(":", 1)[1])
-    except Exception as e:
-        print("callback err:", e)
-        bot.answer_callback_query(call.id, "خطا رخ داد.")
-
-if __name__ == "__main__":
-    print("Bot is running...")
-    bot.infinity_polling(skip_pending=True, timeout=60, long_polling_timeout=60)
+    markup.add(
+        types.InlineKeyboardButton("📢 مدیریت قفل کانال
