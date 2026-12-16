@@ -6,9 +6,7 @@ import telebot
 from telebot import types
 
 # --- تنظیمات اصلی ---
-BOT_TOKEN = os.environ.get("9258699681:AAHdJbs22R1bDAhmxWzr9z-TP_3Ry2mta6A", "").strip()
-if not BOT_TOKEN:
-    raise RuntimeError("متغیر محیطی BOT_TOKEN تنظیم نشده است.")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9258699681:AAHdJbs22R1bDAhmxWzr9z-TP_3Ry2mta6A").strip()
 
 ADMIN_ID = 6202317657
 STORAGE_CHANNEL_ID = -1002894769034
@@ -144,4 +142,53 @@ def admin_panel_markup():
         types.InlineKeyboardButton("🗑 حذف فایل", callback_data="admin_delete_file"),
     )
     markup.add(
-        types.InlineKeyboardButton("📢 جو
+        types.InlineKeyboardButton("📢 جوین اجباری", callback_data="admin_channels"),
+        types.InlineKeyboardButton("📈 آمار ربات", callback_data="admin_stats"),
+    )
+    markup.add(types.InlineKeyboardButton("❌ بستن منو", callback_data="admin_close"))
+    return markup
+
+
+# --- دستورات کاربری ---
+@bot.message_handler(commands=["start"])
+def handle_start(message):
+    user_id = message.from_user.id
+    print(f"/start from {user_id}")
+    register_user(user_id)
+
+    joined, not_joined = check_force_join(user_id)
+    if not joined:
+        send_force_join_message(message.chat.id, not_joined)
+        return
+
+    bot.send_message(
+        message.chat.id,
+        "سلام! به ربات خوش آمدید. از منوی زیر گزینه مورد نظر را انتخاب کنید:",
+        reply_markup=main_menu_markup(user_id),
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data == "check_joined")
+def callback_check_joined(call):
+    user_id = call.from_user.id
+    register_user(user_id)
+    joined, not_joined = check_force_join(user_id)
+
+    if not joined:
+        bot.answer_callback_query(call.id, "❌ هنوز در همه کانال‌ها عضو نشده‌اید.", show_alert=True)
+        try:
+            bot.delete_message(call.message.chat.id, call.message.message_id)
+        except Exception:
+            pass
+        send_force_join_message(call.message.chat.id, not_joined)
+        return
+
+    bot.answer_callback_query(call.id, "✅ عضویت شما تایید شد!")
+    try:
+        bot.delete_message(call.message.chat.id, call.message.message_id)
+    except Exception:
+        pass
+    bot.send_message(
+        call.message.chat.id,
+        "✅ عضویت شما تایید شد. منوی اصلی:",
+        reply_markup=main_
