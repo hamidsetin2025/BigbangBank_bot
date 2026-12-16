@@ -21,9 +21,7 @@ bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 DB_LOCK = threading.Lock()
 
 # وضعیت چندمرحله‌ای ادمین
-# UPLOAD_STATES[admin_id] = {"step": "title" | "subject" | "grade" | "file", "data": {...}}
 UPLOAD_STATES = {}
-# CHANNEL_STATES[admin_id] = "add_channel" | None
 CHANNEL_STATES = {}
 
 
@@ -95,7 +93,7 @@ def channel_url(channel_item):
     return "https://t.me/"
 
 
-# --- بررسی عضویت اجباری ---
+# --- جوین اجباری ---
 def check_force_join(user_id):
     if int(user_id) == ADMIN_ID:
         return True, []
@@ -130,7 +128,7 @@ def send_force_join_message(chat_id, not_joined):
     )
 
 
-# --- منوها ---
+# --- منوهای کاربری و ادمین ---
 def main_menu_markup(user_id):
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
     markup.row("📚 بانک سوال", "📊 راهنما")
@@ -142,8 +140,8 @@ def main_menu_markup(user_id):
 def admin_panel_markup():
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("➕ آپلود فایل", callback_data="admin_upload"),
+        types.InlineKeyboardButton("➕ اضافه کردن فایل", callback_data="admin_upload"),
         types.InlineKeyboardButton("🗑 حذف فایل", callback_data="admin_delete_file"),
     )
     markup.add(
-        types.InlineKeyboardButton("📢 مدیریت قفل کانال
+        types.InlineKeyboardButton("📢 جو
