@@ -54,13 +54,28 @@ def save_json(path, data):
             os.replace(tmp, path)
         finally:
             if os.path.exists(tmp):
-                os.remove(tmp)
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
 
 def load_json(path, default):
     with DB_LOCK:
         if not os.path.exists(path):
-            save_json(path, default)
+            d = os.path.dirname(os.path.abspath(path))
+            os.makedirs(d, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp_", suffix=".json")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(default, f, ensure_ascii=False, indent=2)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
             return default
         try:
             with open(path, "r", encoding="utf-8") as f:
@@ -480,5 +495,10 @@ def admin_router(m):
 
 
 if __name__ == "__main__":
-    print("Bot starting...", flush=True)
-    bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
+    print(f"Bot starting... ADMIN_ID={ADMIN_ID}, STORAGE_CHANNEL={STORAGE_CHANNEL}", flush=True)
+    while True:
+        try:
+            bot.infinity_polling(skip_pending=False, timeout=20, long_polling_timeout=20)
+        except Exception as e:
+            print(f"Polling crashed: {repr(e)}", flush=True)
+            time.sleep(5)
