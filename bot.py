@@ -37,7 +37,7 @@ GRADE_LABELS = {"10": "دهم", "11": "یازدهم", "12": "دوازدهم"}
 STAGE_LABELS = {"stage_1": "مرحله ۱", "stage_2": "مرحله ۲", "stage_3": "مرحله ۳"}
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode=None)
-ADMIN_STATES = {}  # {user_id: {"step": "...", "data": {...}}}
+ADMIN_STATES = {}
 DB_LOCK = threading.Lock()
 
 
@@ -111,10 +111,6 @@ def normalize_catalog(data):
 
 
 def normalize_locks(data):
-    """
-    ساختار یکپارچه کانال‌های قفل:
-    [{"chat": "-100123...", "invite_link": "https://t.me/+..."}]
-    """
     if not isinstance(data, list):
         return []
     out = []
@@ -612,4 +608,85 @@ def handle_admin_states(message):
     elif step == "add_file_doc":
         meta = state["data"]
         copied = bot.copy_message(STORAGE_CHANNEL, message.chat.id, message.message_id)
-        catalog = normalize_catalog(load_json(FILES_
+        catalog = normalize_catalog(load_json(FILES_DB, {}))
+        sec = catalog.setdefault(meta["section"], {})
+        bucket = sec if meta["bucket"] == "_" else sec.setdefault(meta["bucket"], {})
+        items = bucket.setdefault(meta["chapter"], [])
+        title = message.caption or (message.document.file_name if message.document else "فایل")
+        items.append({"msg_id": copied.message_id, "title": title})
+        save_json(FILES_DB, catalog)
+        clear_admin_state(uid)
+        bot.send_message(message.chat.id, "فایل ثبت شد.", reply_markup=admin_panel_keyboard())
+
+    elif step == "remove_file_meta":
+        parts = [p.strip() for p in (message.text or "").split("|")]
+        if len(parts) != 3:
+            bot.send_message(message.chat.id, "فرمت درست نیست. مثال: bio_testbank|10|فصل ۱")
+            return
+        section, bucket_key, chapter = parts
+        catalog = normalize_catalog(load_json(FILES_DB, {}))
+        bucket = catalog.get(section, {}) if bucket_key == "_" else catalog.get(section, {}).get(bucket_key, {})
+        items = bucket.get(chapter, [])
+        if not items:
+            clear_admin_state(uid)
+            bot.send_message(message.chat.id, "فایلی پیدا نشد.", reply_markup=admin_panel_keyboard())
+            return
+        lines = "\n".join(f"{i+1}. {it.get('title', 'فایل')}" for i, it in enumerate(items))
+        state["data"] = {"section": section, "bucket": bucket_key, "chapter": chapter}
+        state["step"] = "remove_file_pick"
+        bot.send_message(message.chat.id, f"شماره فایلی که می‌خواهی حذف شود را بفرست:\n{lines}")
+
+    elif step == "remove_file_pick":
+        raw = (message.text or "").strip()
+        if not raw.isdigit():
+            bot.send_message(message.chat.id, "فقط شماره فایل را بفرست.")
+            return
+        idx = int(raw) - 1
+        meta = state["data"]
+        catalog = normalize_catalog(load_json(FILES_DB, {}))
+        bucket = catalog.get(meta["section"], {}) if meta["bucket"] == "_" else catalog.get(meta["section"], {}).get(meta["bucket"], {})
+        items = bucket.get(meta["chapter"], [])
+        if idx < 0 or idx >= len(items):
+            bot.send_message(message.chat.id, "شماره خارج از محدوده است.")
+            return
+        removed = items.pop(idx)
+        if not items:
+            bucket.pop(meta["chapter"], None)
+        save_json(FILES_DB, catalog)
+        clear_admin_state(uid)
+        bot.send_message(message.chat.id, f"حذف شد: {removed.get('title', '-')}", reply_markup=admin_panel_keyboard())
+
+    elif step == "add_admin":
+        target_id = None
+        if message.reply_to_message and message.reply_to_message.from_user:
+            target_id = message.reply_to_message.from_user.id
+        elif (message.text or "").strip().isdigit():
+            target_id = int((message.text or "").strip())
+
+        if not target_id:
+            bot.send_message(message.chat.id, "آیدی عددی معتبر بفرست یا ریپلای کن.")
+            return
+
+        admins = load_json(ADMINS_DB, [])
+        if not isinstance(admins, list):
+            admins = []
+        if target_id != ADMIN_ID and target_id not in admins:
+            admins.append(target_id)
+            save_json(ADMINS_DB, admins)
+        clear_admin_state(uid)
+        bot.send_message(message.chat.id, f"ادمین اضافه شد: {target_id}", reply_markup=admin_panel_keyboard())
+
+    elif step == "wait_forward_msg":
+        clear_admin_state(uid)
+        bot.send_message(message.chat.id, "شروع فوروارد عمومی در پس‌زمینه...", reply_markup=admin_panel_keyboard())
+        run_broadcast(uid, message.chat.id, message.message_id, mode="forward")
+
+    elif step == "wait_copy_msg":
+        clear_admin_state(uid)
+        bot.send_message(message.chat.id, "شروع پیام همگانی در پس‌زمینه...", reply_markup=admin_panel_keyboard())
+        run_broadcast(uid, message.chat.id, message.message_id, mode="copy")
+
+
+if __name__ == "__main__":
+    print(f"Starting bot... ADMIN_ID={ADMIN_ID}, STORAGE_CHANNEL={STORAGE_CHANNEL}", flush=True)
+    bot.infinity_polling(skip_pending=True, timeout=20, long_polling_timeout=20)
