@@ -7,7 +7,9 @@ from datetime import datetime
 import telebot
 from telebot import types
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "9258699681:AAEkRkN3kQIWZ1he7XsJKhxIL01PTmd7PJI")
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN is not set in environment variables.")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6202317657"))
 STORAGE_CHANNEL = int(os.getenv("STORAGE_CHANNEL", "-1002894769034"))
 
