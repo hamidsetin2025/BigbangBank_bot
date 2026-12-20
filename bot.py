@@ -9,7 +9,7 @@ from telebot import types
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
-    raise RuntimeError("BOT_TOKEN is not set in environment variables.")
+    raise RuntimeError("BOT_TOKEN is not set!")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6202317657"))
 STORAGE_CHANNEL = int(os.getenv("STORAGE_CHANNEL", "-1002894769034"))
 
