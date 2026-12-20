@@ -27,7 +27,7 @@ RESTORE_MAP = {
 
 SECTIONS = {
     "🧬 بانک تست جامع زیست": "bio_testbank",
-    "⚛️ بانک تست جامع فیزیک": "phy_testbank",
+    "🧪 بانک تست جامع شیمی": "chem_testbank",
     "📝 جمع‌بندی زیست": "bio_summary",
     "🧪 جمع‌بندی شیمی": "chem_summary",
 }
