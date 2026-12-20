@@ -1,4 +1,4 @@
-import json, os, time, telebot
+import json, os, telebot
 from telebot import types
 
 TOKEN = os.getenv("BOT_TOKEN", "9258699681:AAHdJbs22R1bDAhmxWzr9z-TP_3Ry2mta6A")
@@ -102,10 +102,6 @@ def send_admin_menu(chat_id, msg_id=None):
     kb.add(
         types.InlineKeyboardButton("➕ اضافه کردن فایل", callback_data="adm:addfile"),
         types.InlineKeyboardButton("🗑 حذف فایل", callback_data="adm:delfile_menu"),
-    )
-    kb.add(
-        types.InlineKeyboardButton("📢 پیام همگانی", callback_data="adm:broadcast"),
-        types.InlineKeyboardButton("↗️ فوروارد همگانی", callback_data="adm:forward_all"),
     )
     kb.add(
         types.InlineKeyboardButton("➕ قفل جدید", callback_data="adm:addlock"),
@@ -233,35 +229,6 @@ def deliver_file(call, fkey):
     bot.answer_callback_query(call.id, "در حال ارسال...")
     bot.copy_message(call.message.chat.id, STORAGE_CHANNEL, info["message_id"])
 
-def run_mass_send(admin_chat_id, source_msg, mode):
-    users = load_data(USERS_DB, [])
-    if not users:
-        bot.send_message(admin_chat_id, "⚠️ هیچ کاربری در دیتابیس ثبت نشده است.")
-        return
-    status = bot.send_message(admin_chat_id, f"⏳ در حال ارسال برای {len(users)} کاربر...")
-    ok = 0
-    fail = 0
-    for uid in users:
-        try:
-            if mode == "forward":
-                bot.forward_message(uid, source_msg.chat.id, source_msg.message_id)
-            else:
-                bot.copy_message(uid, source_msg.chat.id, source_msg.message_id)
-            ok += 1
-        except Exception as e:
-            fail += 1
-            print(f"{mode} err for {uid}:", e)
-        time.sleep(0.05)
-    label = "فوروارد همگانی" if mode == "forward" else "پیام همگانی"
-    try:
-        bot.edit_message_text(
-            f"✅ {label} تمام شد.\n\n✔ موفق: {ok}\n✖ ناموفق: {fail}",
-            admin_chat_id,
-            status.message_id,
-        )
-    except Exception:
-        bot.send_message(admin_chat_id, f"✅ {label} تمام شد.\n✔ موفق: {ok}\n✖ ناموفق: {fail}")
-
 @bot.message_handler(commands=["start", "list"])
 def on_start(m):
     reg_user(m.from_user.id)
@@ -359,15 +326,6 @@ def on_lock_received(m):
     except Exception as e:
         bot.reply_to(m, f"❌ خطا:\n{e}\nفرمت نمونه: `@Bigbangzist | بیگ بنگ زیست` یا `-1001234567890 | https://t.me/link | نام`")
 
-@bot.message_handler(
-    func=lambda m: m.from_user.id == ADMIN_ID and m.from_user.id in pending_admin and pending_admin[m.from_user.id].get("step") in ("broadcast", "forward_all"),
-    content_types=["text", "photo", "video", "document", "audio", "voice", "sticker", "animation"],
-)
-def on_mass_message_received(m):
-    st = pending_admin.pop(m.from_user.id)
-    mode = "forward" if st["step"] == "forward_all" else "copy"
-    run_mass_send(m.chat.id, m, mode)
-
 @bot.callback_query_handler(func=lambda call: True)
 def on_callback(call):
     d = call.data
@@ -415,14 +373,6 @@ def on_callback(call):
                 pending_admin.pop(call.from_user.id, None)
                 bot.answer_callback_query(call.id)
                 send_admin_menu(call.message.chat.id, call.message.message_id)
-            elif act == "broadcast":
-                pending_admin[call.from_user.id] = {"step": "broadcast"}
-                bot.answer_callback_query(call.id)
-                bot.send_message(call.message.chat.id, "📢 پیام همگانی را بفرست (متن، عکس، فایل یا ویدئو). برای لغو: /cancel")
-            elif act == "forward_all":
-                pending_admin[call.from_user.id] = {"step": "forward_all"}
-                bot.answer_callback_query(call.id)
-                bot.send_message(call.message.chat.id, "↗️ پیامی که می‌خواهی عیناً برای همه فوروارد شود را بفرست یا فوروارد کن. برای لغو: /cancel")
             elif act == "stats":
                 bot.answer_callback_query(call.id)
                 send_stats_menu(call.message.chat.id, call.message.message_id)
