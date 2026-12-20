@@ -10,6 +10,7 @@ from telebot import types
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is not set!")
+
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6202317657"))
 STORAGE_CHANNEL = int(os.getenv("STORAGE_CHANNEL", "-1002894769034"))
 
@@ -29,7 +30,7 @@ SECTIONS = {
     "🧬 بانک تست جامع زیست": "bio_testbank",
     "🧪 بانک تست جامع شیمی": "chem_testbank",
     "📝 جمع‌بندی زیست": "bio_summary",
-    "🧪 جمع‌بندی شیمی": "chem_summary",
+    "⚗️ جمع‌بندی شیمی": "chem_summary",
 }
 GRADES = {"10": "دهم", "11": "یازدهم", "12": "دوازدهم"}
 STAGES = {"stage_1": "مرحله ۱", "stage_2": "مرحله ۲", "stage_3": "مرحله ۳"}
@@ -94,8 +95,8 @@ def norm_catalog(data):
         if not isinstance(bio.get(g), dict):
             bio[g] = {}
     data["bio_testbank"] = bio
-    if not isinstance(data.get("phy_testbank"), dict):
-        data["phy_testbank"] = {}
+    if not isinstance(data.get("chem_testbank"), dict):
+        data["chem_testbank"] = {}
     for k in ("bio_summary", "chem_summary"):
         sec = data.get(k) if isinstance(data.get(k), dict) else {}
         for s in STAGES:
@@ -157,8 +158,8 @@ def clear_state(uid):
 
 def main_kb(uid):
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row("🧬 بانک تست جامع زیست", "⚛️ بانک تست جامع فیزیک")
-    kb.row("📝 جمع‌بندی زیست", "🧪 جمع‌بندی شیمی")
+    kb.row("🧬 بانک تست جامع زیست", "🧪 بانک تست جامع شیمی")
+    kb.row("📝 جمع‌بندی زیست", "⚗️ جمع‌بندی شیمی")
     if is_admin(uid):
         kb.row("🛠 پنل ادمین")
     return kb
@@ -295,12 +296,12 @@ def open_section(m):
             mk.add(types.InlineKeyboardButton(f"{title} ({count_files(cat[sec][code])})", callback_data=f"b:{sec}:{code}"))
         bot.send_message(m.chat.id, "مرحله را انتخاب کن:", reply_markup=mk)
     else:
-        chs = list(cat["phy_testbank"].items())
+        chs = list(cat["chem_testbank"].items())
         if not chs:
             bot.send_message(m.chat.id, "فعلاً خالی است.")
             return
         for i, (name, items) in enumerate(chs):
-            mk.add(types.InlineKeyboardButton(f"{name} ({len(items)})", callback_data=f"f:phy_testbank:_:{i}"))
+            mk.add(types.InlineKeyboardButton(f"{name} ({len(items)})", callback_data=f"f:chem_testbank:_:{i}"))
         bot.send_message(m.chat.id, "فصل را انتخاب کن:", reply_markup=mk)
 
 
