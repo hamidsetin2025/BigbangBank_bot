@@ -770,4 +770,59 @@ def admin_router(m):
         st["data"] = {"sec": sec, "bucket": bkt, "ch": ch, "kind": kind}
         st["step"] = "del_file_pick"
         bot.send_message(m.chat.id, "\n".join(f"{i+1}. {it.get('title', 'فایل')}" for i, it in enumerate(items)))
-    elif step == "del_file_pick
+    elif step == "del_file_pick":
+        if t.isdigit():
+            meta = st["data"]
+            cat = norm_catalog(load_json(FILES_DB, {}))
+            idx = int(t) - 1
+            if meta["sec"] in SUMMARY_SECTIONS and meta["ch"] is None:
+                stage_entry = extract_summary_entry(cat.get(meta["sec"], {}).get(meta["bucket"]))
+                items = stage_entry[meta["kind"]]
+                if 0 <= idx < len(items):
+                    items.pop(idx)
+                    cat.setdefault(meta["sec"], {})[meta["bucket"]] = stage_entry
+                    save_json(FILES_DB, cat)
+            else:
+                bucket = get_bucket(cat, meta["sec"], meta["bucket"])
+                entry = norm_chapter_entry(bucket.get(meta["ch"]))
+                items = entry[meta["kind"]]
+                if 0 <= idx < len(items):
+                    items.pop(idx)
+                    bucket[meta["ch"]] = entry
+                    save_json(FILES_DB, cat)
+        clear_state(uid)
+        bot.send_message(m.chat.id, "حذف شد.", reply_markup=admin_kb())
+    elif step == "add_admin":
+        target = (
+            m.reply_to_message.from_user.id
+            if (m.reply_to_message and m.reply_to_message.from_user)
+            else (int(t) if t.isdigit() else None)
+        )
+        if target and target != ADMIN_ID:
+            admins = load_json(ADMINS_DB, [])
+            if target not in admins:
+                admins.append(target)
+                save_json(ADMINS_DB, admins)
+        clear_state(uid)
+        bot.send_message(m.chat.id, "ادمین ثبت شد.", reply_markup=admin_kb())
+    elif step in ("bcast_fwd", "bcast_copy"):
+        mode = "forward" if step == "bcast_fwd" else "copy"
+        clear_state(uid)
+        bot.send_message(m.chat.id, "شروع ارسال در پس‌زمینه...", reply_markup=admin_kb())
+        threading.Thread(target=broadcast_worker, args=(uid, m.chat.id, m.message_id, mode), daemon=True).start()
+
+
+if __name__ == "__main__":
+    print(f"Bot starting... ADMIN_ID={ADMIN_ID}, STORAGE_CHANNEL={STORAGE_CHANNEL}", flush=True)
+    try:
+        bot.remove_webhook()
+        time.sleep(2)
+    except Exception as e:
+        print(f"Webhook cleanup warning: {repr(e)}", flush=True)
+
+    while True:
+        try:
+            bot.infinity_polling(skip_pending=False, timeout=20, long_polling_timeout=20)
+        except Exception as e:
+            print(f"Polling crashed: {repr(e)}", flush=True)
+            time.sleep(5)
