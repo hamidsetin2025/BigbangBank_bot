@@ -42,30 +42,7 @@ CHEM_GRADES = {
     "12": ("دوازدهم", 4),
 }
 
-BIO_SUMMARY_ITEMS = {
-    "10_c1": "دهم - فصل ۱",
-    "10_c2": "دهم - فصل ۲",
-    "10_c3": "دهم - فصل ۳",
-    "10_c4": "دهم - فصل ۴",
-    "10_c5": "دهم - فصل ۵",
-    "10_plant": "دهم - گیاهی",
-    "10_animal": "دهم - جانوری",
-    "11_c1": "یازدهم - فصل ۱",
-    "11_c2": "یازدهم - فصل ۲",
-    "11_c3": "یازدهم - فصل ۳",
-    "11_c4": "یازدهم - فصل ۴",
-    "11_c5": "یازدهم - فصل ۵",
-    "11_c6": "یازدهم - فصل ۶",
-    "11_c7": "یازدهم - فصل ۷",
-    "12_c1": "دوازدهم - فصل ۱",
-    "12_c2": "دوازدهم - فصل ۲",
-    "12_c3": "دوازدهم - فصل ۳",
-    "12_c4": "دوازدهم - فصل ۴",
-    "12_c5": "دوازدهم - فصل ۵",
-    "12_c6": "دوازدهم - فصل ۶",
-    "12_c7_8": "دوازدهم - فصل ۷ و ۸",
-}
-
+BIO_STAGES = {f"stage_{i}": f"مرحله {i}" for i in range(1, 15)}
 CHEM_STAGES = {f"stage_{i}": f"مرحله {i}" for i in range(1, 8)}
 
 ADMIN_BTNS = {
@@ -154,7 +131,7 @@ def norm_catalog(data):
     data["chem_testbank"] = chem
 
     bio_sum = data.get("bio_summary") if isinstance(data.get("bio_summary"), dict) else {}
-    for code in BIO_SUMMARY_ITEMS:
+    for code in BIO_STAGES:
         bucket = bio_sum.get(code) if isinstance(bio_sum.get(code), dict) else {}
         for ch, val in list(bucket.items()):
             bucket[ch] = norm_chapter_entry(val)
@@ -315,10 +292,10 @@ def build_section_markup(sec, cat):
                 f"{title} ({count_files(cat['bio_summary'][code])})",
                 callback_data=f"b:bio_summary:{code}",
             )
-            for code, title in BIO_SUMMARY_ITEMS.items()
+            for code, title in BIO_STAGES.items()
         ]
         mk.add(*btns)
-        prompt = "بخش جمع‌بندی زیست را انتخاب کن:"
+        prompt = "مرحله جمع‌بندی زیست را انتخاب کن:"
     else:
         btns = [
             types.InlineKeyboardButton(
@@ -561,13 +538,13 @@ def admin_router(m):
             set_state(uid, "add_file_meta")
             bot.send_message(
                 m.chat.id,
-                "فرمت: بخش|پایه_یا_مرحله|فصل|q یا a\nمثال: chem_testbank|10|فصل ۱|q",
+                "فرمت: بخش|پایه_یا_مرحله|فصل|q یا a\nمثال: bio_summary|stage_1|فصل ۱|q",
             )
         elif t == "🗑 حذف فایل":
             set_state(uid, "del_file_meta")
             bot.send_message(
                 m.chat.id,
-                "فرمت: بخش|پایه_یا_مرحله|فصل|q یا a\nمثال: chem_testbank|10|فصل ۱|a",
+                "فرمت: بخش|پایه_یا_مرحله|فصل|q یا a\nمثال: bio_summary|stage_1|فصل ۱|a",
             )
         elif t == "📢 افزودن چنل":
             set_state(uid, "add_lock")
@@ -617,7 +594,7 @@ def admin_router(m):
     elif step == "add_file_meta":
         parts = [p.strip() for p in t.split("|")]
         if len(parts) != 4 or parts[3].lower() not in ("q", "a", "questions", "answers"):
-            bot.send_message(m.chat.id, "فرمت اشتباه است. مثال: chem_testbank|10|فصل ۱|q")
+            bot.send_message(m.chat.id, "فرمت اشتباه است. مثال: bio_summary|stage_1|فصل ۱|q")
             return
         kind = "questions" if parts[3].lower() in ("q", "questions") else "answers"
         st["data"] = {"sec": parts[0], "bucket": parts[1], "ch": parts[2], "kind": kind}
@@ -639,7 +616,7 @@ def admin_router(m):
     elif step == "del_file_meta":
         parts = [p.strip() for p in t.split("|")]
         if len(parts) != 4 or parts[3].lower() not in ("q", "a", "questions", "answers"):
-            bot.send_message(m.chat.id, "فرمت اشتباه است. مثال: chem_testbank|10|فصل ۱|q")
+            bot.send_message(m.chat.id, "فرمت اشتباه است. مثال: bio_summary|stage_1|فصل ۱|q")
             return
         sec, bkt, ch, kind_raw = parts
         kind = "questions" if kind_raw.lower() in ("q", "questions") else "answers"
