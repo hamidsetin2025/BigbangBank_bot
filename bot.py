@@ -13,11 +13,12 @@ if not BOT_TOKEN:
 
 ADMIN_ID = int(os.getenv("ADMIN_ID", "6202317657"))
 STORAGE_CHANNEL = int(os.getenv("STORAGE_CHANNEL", "-1002894769034"))
+DATA_DIR = os.getenv("DATA_DIR", ".")
 
-USERS_DB = "users_db.json"
-FILES_DB = "testbank_chapters_db.json"
-LOCKS_DB = "locked_channels_db.json"
-ADMINS_DB = "admins_db.json"
+USERS_DB = os.path.join(DATA_DIR, "users_db.json")
+FILES_DB = os.path.join(DATA_DIR, "testbank_chapters_db.json")
+LOCKS_DB = os.path.join(DATA_DIR, "locked_channels_db.json")
+ADMINS_DB = os.path.join(DATA_DIR, "admins_db.json")
 
 RESTORE_MAP = {
     "users_db.json": USERS_DB,
@@ -42,7 +43,7 @@ CHEM_GRADES = {
     "12": ("دوازدهم", 4),
 }
 
-BIO_STAGES = {f"stage_{i}": f"مرحله {i}" for i in range(1, 15)}
+BIO_STAGES = {f"stage_{i}": f"مرحله {i}" for i in range(1, 16)}
 CHEM_STAGES = {f"stage_{i}": f"مرحله {i}" for i in range(1, 8)}
 
 ADMIN_BTNS = {
@@ -345,8 +346,8 @@ def push_backups(target_id):
     for p in (USERS_DB, FILES_DB, LOCKS_DB, ADMINS_DB):
         if os.path.exists(p):
             with open(p, "rb") as f:
-                bot.send_document(target_id, f, caption=f"BACKUP | {p} | {stamp}")
-            sent.append(p)
+                bot.send_document(target_id, f, caption=f"BACKUP | {os.path.basename(p)} | {stamp}")
+            sent.append(os.path.basename(p))
     return sent
 
 
@@ -813,7 +814,7 @@ def admin_router(m):
 
 
 if __name__ == "__main__":
-    print(f"Bot starting... ADMIN_ID={ADMIN_ID}, STORAGE_CHANNEL={STORAGE_CHANNEL}", flush=True)
+    print(f"Bot starting... ADMIN_ID={ADMIN_ID}, STORAGE_CHANNEL={STORAGE_CHANNEL}, DATA_DIR={DATA_DIR}", flush=True)
     try:
         bot.remove_webhook()
         time.sleep(2)
