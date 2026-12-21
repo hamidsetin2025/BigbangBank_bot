@@ -188,3 +188,586 @@ def norm_catalog(data):
 
     chem_sum = data.get("chem_summary") if isinstance(data.get("chem_summary"), dict) else {}
     for code in CHEM_STAGES:
+        chem_sum[code] = extract_summary_entry(chem_sum.get(code))
+    data["chem_summary"] = chem_sum
+
+    return data
+
+
+def get_catalog():
+    mtime = os.path.getmtime(FILES_DB) if os.path.exists(FILES_DB) else None
+    with CACHE_LOCK:
+        if _CAT_CACHE["data"] is not None and _CAT_CACHE["mtime"] == mtime:
+            return _CAT_CACHE["data"]
+    cat = norm_catalog(load_json(FILES_DB, {}))
+    with CACHE_LOCK:
+        _CAT_CACHE["mtime"] = mtime
+        _CAT_CACHE["data"] = cat
+    return cat
+
+
+def norm_locks(data):
+    if not isinstance(data, list):
+        return []
+    out = []
+    for x in data:
+        if isinstance(x, dict) and x.get("chat"):
+            out.append({"chat": str(x["chat"]).strip(), "link": str(x.get("link", "")).strip()})
+        elif isinstance(x, (str, int)):
+            s = str(x).strip()
+            if s:
+                out.append({"chat": s, "link": f"https://t.me/{s[1:]}" if s.startswith("@") else ""})
+    return out
+
+
+def get_locks():
+    mtime = os.path.getmtime(LOCKS_DB) if os.path.exists(LOCKS_DB) else None
+    with CACHE_LOCK:
+        if _LOCKS_CACHE["data"] is not None and _LOCKS_CACHE["mtime"] == mtime:
+            return _LOCKS_CACHE["data"]
+    locks = norm_locks(load_json(LOCKS_DB, []))
+    with CACHE_LOCK:
+        _LOCKS_CACHE["mtime"] = mtime
+        _LOCKS_CACHE["data"] = locks
+    return locks
+
+
+def count_files(node):
+    if isinstance(node, list):
+        return len(node)
+    if isinstance(node, dict):
+        if is_qa_entry(node):
+            return len(node.get("questions") or []) + len(node.get("answers") or [])
+        return sum(count_files(v) for v in node.values())
+    return 0
+
+
+def admin_ids():
+    now = time.time()
+    mtime = os.path.getmtime(ADMINS_DB) if os.path.exists(ADMINS_DB) else None
+    with CACHE_LOCK:
+        if _ADMINS_CACHE["mtime"] == mtime and _ADMINS_CACHE["expires"] > now:
+            return _ADMINS_CACHE["ids"]
+    extra = load_json(ADMINS_DB, [])
+    ids = {ADMIN_ID}
+    if isinstance(extra, list):
+        for x in extra:
+            try:
+                ids.add(int(x))
+            except Exception:
+                pass
+    with CACHE_LOCK:
+        _ADMINS_CACHE["mtime"] = mtime
+        _ADMINS_CACHE["expires"] = now + 30.0
+        _ADMINS_CACHE["ids"] = ids
+    return ids
+
+
+def is_admin(uid):
+    return int(uid) in admin_ids()
+
+
+def is_super(uid):
+    return int(uid) == ADMIN_ID
+
+
+def set_state(uid, step, data=None):
+    STATES[uid] = {"step": step, "data": data or {}}
+
+
+def clear_state(uid):
+    STATES.pop(uid, None)
+
+
+def main_kb(uid):
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    kb.row("🧬 بانک تست جامع زیست", "🧪 بانک تست جامع شیمی")
+    kb.row("📝 جمع‌بندی زیست", "⚗️ جمع‌بندی شیمی")
+    if is_admin(uid):
+        kb.row("🛠 پنل ادمین")
+    return kb
+
+
+def admin_kb():
+    kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    kb.row("➕ افزودن فایل", "🗑 حذف فایل")
+    kb.row("📢 افزودن چنل", "❌ حذف چنل")
+    kb.row("↪️ فوروارد عمومی", "📣 پیام همگانی")
+    kb.row("💾 بک‌آپ فوری", "📊 آمار")
+    kb.row("👤 افزودن ادمین", "⬅️ بازگشت به منو")
+    return kb
+
+
+def missing_locks(uid, ttl=45.0):
+    if is_admin(uid):
+        return []
+    locks = get_locks()
+    if not locks:
+        return []
+    now = time.time()
+    res = []
+    for item in locks:
+        ch = item["chat"]
+        cache_key = (int(uid), ch)
+        with CACHE_LOCK:
+            hit = _MEMBER_CACHE.get(cache_key)
+            if hit and hit[0] > now:
+                if hit[1]:
+                    res.append(item)
+                continue
+        is_missing = True
+        try:
+            ref = int(ch) if ch.lstrip("-").isdigit() else ch
+            m = bot.get_chat_member(ref, uid)
+            is_missing = m.status in ("left", "kicked")
+        except Exception:
+            is_missing = True
+        with CACHE_LOCK:
+            _MEMBER_CACHE[cache_key] = (now + ttl, is_missing)
+        if is_missing:
+            res.append(item)
+    return res
+
+
+def send_locks(chat_id, items):
+    mk = types.InlineKeyboardMarkup()
+    for i, item in enumerate(items, 1):
+        link = item.get("link") or (f"https://t.me/{item['chat'][1:]}" if item["chat"].startswith("@") else "")
+        if link:
+            mk.add(types.InlineKeyboardButton(f"عضویت در کانال {i}", url=link))
+    mk.add(types.InlineKeyboardButton("✅ عضو شدم، بررسی کن", callback_data="check_join"))
+    bot.send_message(chat_id, "ابتدا در کانال‌های زیر عضو شو:", reply_markup=mk)
+
+
+def push_backups(target_id):
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    sent = []
+    for p in (USERS_DB, FILES_DB, LOCKS_DB, ADMINS_DB):
+        if os.path.exists(p):
+            with open(p, "rb") as f:
+                bot.send_document(target_id, f, caption=f"BACKUP | {p} | {stamp}")
+            sent.append(p)
+    return sent
+
+
+def get_bucket(cat, sec, code):
+    if code == "_":
+        return cat.get(sec, {})
+    return cat.get(sec, {}).get(code, {})
+
+
+def build_files_markup(sec, code, idx_or_key, entry, back_cb, title):
+    entry = norm_chapter_entry(entry)
+    q_cnt = len(entry["questions"])
+    a_cnt = len(entry["answers"])
+
+    mk = types.InlineKeyboardMarkup()
+    mk.row(
+        types.InlineKeyboardButton(f"📄 سؤال ({q_cnt})", callback_data=f"send:{sec}:{code}:{idx_or_key}:questions"),
+        types.InlineKeyboardButton(f"✅ پاسخنامه ({a_cnt})", callback_data=f"send:{sec}:{code}:{idx_or_key}:answers"),
+    )
+    mk.add(types.InlineKeyboardButton("⬅️ بازگشت", callback_data=back_cb))
+    return f"«{title}» — فایل مورد نظر را انتخاب کن:", mk
+
+
+def build_section_markup(sec, cat):
+    mk = types.InlineKeyboardMarkup(row_width=2)
+    if sec == "bio_testbank":
+        btns = [
+            types.InlineKeyboardButton(
+                f"پایه {title} ({count_files(cat['bio_testbank'][code])})",
+                callback_data=f"b:bio_testbank:{code}",
+            )
+            for code, title in GRADES.items()
+        ]
+        mk.add(*btns)
+        prompt = "پایه را انتخاب کن:"
+    elif sec == "chem_testbank":
+        btns = [
+            types.InlineKeyboardButton(
+                f"پایه {title} ({count_files(cat['chem_testbank'][code])})",
+                callback_data=f"b:chem_testbank:{code}",
+            )
+            for code, (title, _) in CHEM_GRADES.items()
+        ]
+        mk.add(*btns)
+        prompt = "پایه را انتخاب کن:"
+    elif sec == "bio_summary":
+        btns = [
+            types.InlineKeyboardButton(
+                f"{title} ({count_files(cat['bio_summary'][code])})",
+                callback_data=f"b:bio_summary:{code}",
+            )
+            for code, title in BIO_STAGES.items()
+        ]
+        mk.add(*btns)
+        prompt = "مرحله جمع‌بندی زیست را انتخاب کن:"
+    else:
+        btns = [
+            types.InlineKeyboardButton(
+                f"{title} ({count_files(cat['chem_summary'][code])})",
+                callback_data=f"b:chem_summary:{code}",
+            )
+            for code, title in CHEM_STAGES.items()
+        ]
+        mk.add(*btns)
+        prompt = "مرحله جمع‌بندی شیمی را انتخاب کن:"
+    mk.add(types.InlineKeyboardButton("⬅️ بازگشت", callback_data="back:main"))
+    return prompt, mk
+
+
+def build_bucket_markup(sec, code, cat):
+    bucket = get_bucket(cat, sec, code)
+    mk = types.InlineKeyboardMarkup(row_width=2)
+    if bucket:
+        btns = [
+            types.InlineKeyboardButton(
+                f"{name} ({count_files(items)})",
+                callback_data=f"f:{sec}:{code}:{i}",
+            )
+            for i, (name, items) in enumerate(bucket.items())
+        ]
+        mk.add(*btns)
+    mk.add(types.InlineKeyboardButton("⬅️ بازگشت", callback_data=f"back:sec:{sec}"))
+    return mk
+
+
+@bot.message_handler(commands=["backup"])
+def cmd_backup(m):
+    if not is_super(m.from_user.id):
+        return
+    sent = push_backups(ADMIN_ID)
+    try:
+        push_backups(STORAGE_CHANNEL)
+    except Exception:
+        pass
+    bot.send_message(ADMIN_ID, "بک‌آپ شد:\n" + "\n".join(sent) if sent else "فایلی نبود.")
+
+
+@bot.message_handler(commands=["restore"])
+def cmd_restore(m):
+    if not is_super(m.from_user.id) or not m.reply_to_message or not m.reply_to_message.document:
+        return
+    doc = m.reply_to_message.document
+    target = RESTORE_MAP.get(doc.file_name or "")
+    if not target:
+        bot.reply_to(m, "فایل نامعتبر است.")
+        return
+    info = bot.get_file(doc.file_id)
+    data = json.loads(bot.download_file(info.file_path).decode("utf-8"))
+    if target == FILES_DB:
+        data = norm_catalog(data)
+    elif target == LOCKS_DB:
+        data = norm_locks(data)
+    save_json(target, data)
+    bot.reply_to(m, f"بازیابی شد: {doc.file_name}")
+
+
+@bot.message_handler(commands=["start"])
+def cmd_start(m):
+    clear_state(m.from_user.id)
+    u = m.from_user
+    k = str(u.id)
+    users = load_json(USERS_DB, {})
+    is_new = k not in users
+    users[k] = {
+        "id": u.id,
+        "first_name": u.first_name or "",
+        "username": u.username or "",
+        "joined_at": users.get(k, {}).get("joined_at") or datetime.now().isoformat(),
+        "last_seen": datetime.now().isoformat(),
+    }
+    save_json(USERS_DB, users)
+    bot.send_message(m.chat.id, "سلام رفیق به ربات ما خوش اومدی", reply_markup=main_kb(u.id))
+    if is_new:
+        try:
+            bot.send_message(ADMIN_ID, f"کاربر جدید: {u.first_name or '-'} | {u.id}")
+        except Exception:
+            pass
+
+
+@bot.callback_query_handler(func=lambda c: c.data == "check_join")
+def cb_check_join(c):
+    invalidate_locks_cache(c.from_user.id)
+    miss = missing_locks(c.from_user.id, ttl=15.0)
+    if miss:
+        bot.answer_callback_query(c.id, "هنوز عضو نشدی.", show_alert=True)
+        return
+    bot.answer_callback_query(c.id, "تایید شد!")
+    bot.send_message(c.message.chat.id, "بخش مورد نظرت رو انتخاب کن:", reply_markup=main_kb(c.from_user.id))
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("back:"))
+def cb_back(c):
+    parts = c.data.split(":")
+    target = parts[1]
+    bot.answer_callback_query(c.id)
+    if target == "main":
+        try:
+            bot.delete_message(c.message.chat.id, c.message.message_id)
+        except Exception:
+            pass
+        bot.send_message(c.message.chat.id, "منوی اصلی:", reply_markup=main_kb(c.from_user.id))
+    elif target == "sec" and len(parts) == 3:
+        sec = parts[2]
+        cat = get_catalog()
+        prompt, mk = build_section_markup(sec, cat)
+        bot.edit_message_text(prompt, c.message.chat.id, c.message.message_id, reply_markup=mk)
+    elif target == "bucket" and len(parts) == 4:
+        _, _, sec, code = parts
+        cat = get_catalog()
+        mk = build_bucket_markup(sec, code, cat)
+        bot.edit_message_text("فصل را انتخاب کن:", c.message.chat.id, c.message.message_id, reply_markup=mk)
+
+
+@bot.message_handler(func=lambda m: m.text in SECTIONS)
+def open_section(m):
+    clear_state(m.from_user.id)
+    miss = missing_locks(m.from_user.id)
+    if miss:
+        send_locks(m.chat.id, miss)
+        return
+    sec = SECTIONS[m.text]
+    cat = get_catalog()
+    prompt, mk = build_section_markup(sec, cat)
+    bot.send_message(m.chat.id, prompt, reply_markup=mk)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("b:"))
+def cb_bucket(c):
+    _, sec, code = c.data.split(":", 2)
+    cat = get_catalog()
+
+    if sec in SUMMARY_SECTIONS:
+        stage_titles = BIO_STAGES if sec == "bio_summary" else CHEM_STAGES
+        stage_title = stage_titles.get(code, code)
+        entry = extract_summary_entry(cat.get(sec, {}).get(code))
+        text, mk = build_files_markup(sec, code, "stage", entry, f"back:sec:{sec}", stage_title)
+        bot.answer_callback_query(c.id)
+        bot.edit_message_text(text, c.message.chat.id, c.message.message_id, reply_markup=mk)
+        return
+
+    bucket = get_bucket(cat, sec, code)
+    if not bucket:
+        bot.answer_callback_query(c.id, "خالی است.")
+        return
+    mk = build_bucket_markup(sec, code, cat)
+    bot.answer_callback_query(c.id)
+    bot.edit_message_text("فصل را انتخاب کن:", c.message.chat.id, c.message.message_id, reply_markup=mk)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("f:"))
+def cb_files(c):
+    _, sec, code, idx_s = c.data.split(":", 3)
+    idx = int(idx_s)
+    cat = get_catalog()
+    bucket = get_bucket(cat, sec, code)
+    chs = list(bucket.items())
+    if idx < 0 or idx >= len(chs):
+        return
+    ch_name, raw_entry = chs[idx]
+    text, mk = build_files_markup(sec, code, idx, raw_entry, f"back:bucket:{sec}:{code}", ch_name)
+    bot.answer_callback_query(c.id)
+    bot.edit_message_text(text, c.message.chat.id, c.message.message_id, reply_markup=mk)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("send:"))
+def cb_send_kind(c):
+    _, sec, code, idx_s, kind = c.data.split(":", 4)
+    if kind not in ("questions", "answers"):
+        return
+    cat = get_catalog()
+
+    if sec in SUMMARY_SECTIONS and idx_s == "stage":
+        entry = extract_summary_entry(cat.get(sec, {}).get(code))
+        items = entry[kind]
+    else:
+        idx = int(idx_s)
+        bucket = get_bucket(cat, sec, code)
+        chs = list(bucket.items())
+        if idx < 0 or idx >= len(chs):
+            return
+        entry = norm_chapter_entry(chs[idx][1])
+        items = entry[kind]
+
+    if not items:
+        bot.answer_callback_query(c.id, "فایلی ثبت نشده.", show_alert=True)
+        return
+    bot.answer_callback_query(c.id, "در حال ارسال...")
+    for it in items:
+        try:
+            bot.copy_message(c.message.chat.id, STORAGE_CHANNEL, int(it["msg_id"]))
+            time.sleep(0.05)
+        except Exception:
+            pass
+
+
+def broadcast_worker(admin_id, chat_id, msg_id, mode):
+    users = load_json(USERS_DB, {})
+    ok = fail = 0
+    for uid_s in list(users.keys()):
+        try:
+            if mode == "forward":
+                bot.forward_message(int(uid_s), chat_id, msg_id)
+            else:
+                bot.copy_message(int(uid_s), chat_id, msg_id)
+            ok += 1
+            time.sleep(0.05)
+        except Exception:
+            fail += 1
+    try:
+        bot.send_message(admin_id, f"تمام شد. موفق: {ok} | ناموفق: {fail}")
+    except Exception:
+        pass
+
+
+@bot.message_handler(
+    content_types=["text", "document", "photo", "video", "audio"],
+    func=lambda m: is_admin(m.from_user.id) and (m.text in ADMIN_BTNS or m.text in SECTIONS or m.from_user.id in STATES),
+)
+def admin_router(m):
+    uid = m.from_user.id
+    t = m.text or ""
+
+    if t in ADMIN_BTNS or t in SECTIONS:
+        clear_state(uid)
+        if t == "⬅️ بازگشت به منو":
+            bot.send_message(m.chat.id, "منوی اصلی:", reply_markup=main_kb(uid))
+        elif t == "🛠 پنل ادمین":
+            bot.send_message(m.chat.id, "پنل ادمین", reply_markup=admin_kb())
+        elif t == "📊 آمار":
+            users = load_json(USERS_DB, {})
+            cat = get_catalog()
+            locks = get_locks()
+            bot.send_message(
+                m.chat.id,
+                f"📊 آمار ربات\n\n• کاربران: {len(users)}\n• کل فایل‌ها: {count_files(cat)}\n• کانال‌های قفل: {len(locks)}",
+            )
+        elif t == "💾 بک‌آپ فوری" and is_super(uid):
+            cmd_backup(m)
+        elif t == "➕ افزودن فایل":
+            set_state(uid, "add_file_meta")
+            bot.send_message(
+                m.chat.id,
+                "فرمت جمع‌بندی: bio_summary|stage_1|q\nفرمت بانک تست: chem_testbank|10|فصل ۱|q",
+            )
+        elif t == "🗑 حذف فایل":
+            set_state(uid, "del_file_meta")
+            bot.send_message(
+                m.chat.id,
+                "فرمت جمع‌بندی: bio_summary|stage_1|q\nفرمت بانک تست: chem_testbank|10|فصل ۱|a",
+            )
+        elif t == "📢 افزودن چنل":
+            set_state(uid, "add_lock")
+            bot.send_message(m.chat.id, "آیدی کانال (یا -100...|لینک دعوت):")
+        elif t == "❌ حذف چنل":
+            locks = get_locks()
+            if not locks:
+                bot.send_message(m.chat.id, "کانالی ثبت نشده.")
+                return
+            set_state(uid, "del_lock")
+            bot.send_message(m.chat.id, "\n".join(f"{i+1}. {x['chat']}" for i, x in enumerate(locks)))
+        elif t == "↪️ فوروارد عمومی":
+            set_state(uid, "bcast_fwd")
+            bot.send_message(m.chat.id, "پیام را بفرست:")
+        elif t == "📣 پیام همگانی":
+            set_state(uid, "bcast_copy")
+            bot.send_message(m.chat.id, "پیام را بفرست:")
+        elif t == "👤 افزودن ادمین" and is_super(uid):
+            set_state(uid, "add_admin")
+            bot.send_message(m.chat.id, "آیدی عددی را بفرست یا ریپلای کن:")
+        elif t in SECTIONS:
+            open_section(m)
+        return
+
+    st = STATES.get(uid)
+    if not st:
+        return
+    step = st["step"]
+
+    if step == "add_lock":
+        parts = [p.strip() for p in t.split("|", 1)]
+        ch = parts[0]
+        link = parts[1] if len(parts) == 2 else (f"https://t.me/{ch[1:]}" if ch.startswith("@") else "")
+        locks = norm_locks(load_json(LOCKS_DB, []))
+        if not any(x["chat"] == ch for x in locks):
+            locks.append({"chat": ch, "link": link})
+            save_json(LOCKS_DB, locks)
+        clear_state(uid)
+        bot.send_message(m.chat.id, "ثبت شد.", reply_markup=admin_kb())
+    elif step == "del_lock":
+        locks = norm_locks(load_json(LOCKS_DB, []))
+        if t.isdigit() and 1 <= int(t) <= len(locks):
+            locks.pop(int(t) - 1)
+            save_json(LOCKS_DB, locks)
+        clear_state(uid)
+        bot.send_message(m.chat.id, "به‌روزرسانی شد.", reply_markup=admin_kb())
+    elif step == "add_file_meta":
+        parts = [p.strip() for p in t.split("|")]
+        if len(parts) == 3 and parts[0] in SUMMARY_SECTIONS and parts[2].lower() in ("q", "a", "questions", "answers"):
+            kind = "questions" if parts[2].lower() in ("q", "questions") else "answers"
+            st["data"] = {"sec": parts[0], "bucket": parts[1], "ch": None, "kind": kind}
+            st["step"] = "add_file_doc"
+            bot.send_message(m.chat.id, "فایل را بفرست:")
+            return
+        if len(parts) != 4 or parts[3].lower() not in ("q", "a", "questions", "answers"):
+            bot.send_message(m.chat.id, "فرمت اشتباه است. مثال: bio_summary|stage_1|q یا chem_testbank|10|فصل ۱|q")
+            return
+        kind = "questions" if parts[3].lower() in ("q", "questions") else "answers"
+        st["data"] = {"sec": parts[0], "bucket": parts[1], "ch": parts[2], "kind": kind}
+        st["step"] = "add_file_doc"
+        bot.send_message(m.chat.id, "فایل را بفرست:")
+    elif step == "add_file_doc":
+        meta = st["data"]
+        copied = bot.copy_message(STORAGE_CHANNEL, m.chat.id, m.message_id)
+        cat = norm_catalog(load_json(FILES_DB, {}))
+        sec = cat.setdefault(meta["sec"], {})
+        title = m.caption or (m.document.file_name if m.document else "فایل")
+        item = {"msg_id": copied.message_id, "title": title}
+
+        if meta["sec"] in SUMMARY_SECTIONS and meta["ch"] is None:
+            stage_entry = extract_summary_entry(sec.get(meta["bucket"]))
+            stage_entry[meta["kind"]].append(item)
+            sec[meta["bucket"]] = stage_entry
+        else:
+            bucket = sec if meta["bucket"] == "_" else sec.setdefault(meta["bucket"], {})
+            entry = norm_chapter_entry(bucket.get(meta["ch"]))
+            entry[meta["kind"]].append(item)
+            bucket[meta["ch"]] = entry
+
+        save_json(FILES_DB, cat)
+        clear_state(uid)
+        bot.send_message(m.chat.id, "فایل ذخیره شد.", reply_markup=admin_kb())
+    elif step == "del_file_meta":
+        parts = [p.strip() for p in t.split("|")]
+        if len(parts) == 3 and parts[0] in SUMMARY_SECTIONS and parts[2].lower() in ("q", "a", "questions", "answers"):
+            sec, bkt, kind_raw = parts
+            kind = "questions" if kind_raw.lower() in ("q", "questions") else "answers"
+            cat = get_catalog()
+            entry = extract_summary_entry(cat.get(sec, {}).get(bkt))
+            items = entry[kind]
+            if not items:
+                clear_state(uid)
+                bot.send_message(m.chat.id, "فایلی پیدا نشد.", reply_markup=admin_kb())
+                return
+            st["data"] = {"sec": sec, "bucket": bkt, "ch": None, "kind": kind}
+            st["step"] = "del_file_pick"
+            bot.send_message(m.chat.id, "\n".join(f"{i+1}. {it.get('title', 'فایل')}" for i, it in enumerate(items)))
+            return
+        if len(parts) != 4 or parts[3].lower() not in ("q", "a", "questions", "answers"):
+            bot.send_message(m.chat.id, "فرمت اشتباه است. مثال: bio_summary|stage_1|q یا chem_testbank|10|فصل ۱|a")
+            return
+        sec, bkt, ch, kind_raw = parts
+        kind = "questions" if kind_raw.lower() in ("q", "questions") else "answers"
+        cat = get_catalog()
+        bucket = get_bucket(cat, sec, bkt)
+        entry = norm_chapter_entry(bucket.get(ch))
+        items = entry[kind]
+        if not items:
+            clear_state(uid)
+            bot.send_message(m.chat.id, "فایلی پیدا نشد.", reply_markup=admin_kb())
+            return
+        st["data"] = {"sec": sec, "bucket": bkt, "ch": ch, "kind": kind}
+        st["step"] = "del_file_pick"
+        bot.send_message(m.chat.id, "\n".join(f"{i+1}. {it.get('title', 'فایل')}" for i, it in enumerate(items)))
+    elif step == "del_file_pick
