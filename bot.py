@@ -1,9 +1,10 @@
 import json
 import os
+import secrets
 import tempfile
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 import telebot
 from telebot import types
 
@@ -19,13 +20,19 @@ USERS_DB = os.path.join(DATA_DIR, "users_db.json")
 FILES_DB = os.path.join(DATA_DIR, "testbank_chapters_db.json")
 LOCKS_DB = os.path.join(DATA_DIR, "locked_channels_db.json")
 ADMINS_DB = os.path.join(DATA_DIR, "admins_db.json")
+DRAWS_DB = os.path.join(DATA_DIR, "draws_db.json")
 
 RESTORE_MAP = {
     "users_db.json": USERS_DB,
     "testbank_chapters_db.json": FILES_DB,
     "locked_channels_db.json": LOCKS_DB,
     "admins_db.json": ADMINS_DB,
+    "draws_db.json": DRAWS_DB,
 }
+
+# اگر می‌خواهی فقط اعضای گروه‌های خاصی واجد شرایط باشند، آیدی عددی -100... بگذار.
+# اگر خالی بماند، بین تمام کسانی که ربات را استارت کرده‌اند قرعه‌کشی می‌شود.
+REQUIRED_GROUPS: list[int] = []
 
 SECTIONS = {
     "🧬 بانک تست جامع زیست": "bio_testbank",
@@ -48,13 +55,16 @@ CHEM_STAGES = {f"stage_{i}": f"مرحله {i}" for i in range(1, 8)}
 
 ADMIN_BTNS = {
     "➕ افزودن فایل", "🗑 حذف فایل", "📢 افزودن چنل", "❌ حذف چنل",
-    "↪️ فوروارد عمومی", "📣 پیام همگانی", "💾 بک‌آپ فوری", "📊 آمار",
-    "👤 افزودن ادمین", "🛠 پنل ادمین", "⬅️ بازگشت به منو",
+    "↪️ فوروارد عمومی", "📣 پیام همگانی", "🎲 قرعه‌کشی", "💾 بک‌آپ فوری",
+    "📊 آمار", "👤 افزودن ادمین", "🛠 پنل ادمین", "⬅️ بازگشت به منو",
 }
+
+VALID_MEMBER_STATUSES = {"creator", "administrator", "member", "restricted"}
 
 bot = telebot.TeleBot(BOT_TOKEN, threaded=True, num_threads=8)
 DB_LOCK = threading.Lock()
 CACHE_LOCK = threading.Lock()
+LOTTERY_LOCK = threading.Lock()
 STATES = {}
 
 _CAT_CACHE = {"mtime": None, "data": None}
@@ -294,8 +304,9 @@ def admin_kb():
     kb.row("➕ افزودن فایل", "🗑 حذف فایل")
     kb.row("📢 افزودن چنل", "❌ حذف چنل")
     kb.row("↪️ فوروارد عمومی", "📣 پیام همگانی")
-    kb.row("💾 بک‌آپ فوری", "📊 آمار")
-    kb.row("👤 افزودن ادمین", "⬅️ بازگشت به منو")
+    kb.row("🎲 قرعه‌کشی", "💾 بک‌آپ فوری")
+    kb.row("📊 آمار", "👤 افزودن ادمین")
+    kb.row("⬅️ بازگشت به منو")
     return kb
 
 
@@ -343,12 +354,154 @@ def send_locks(chat_id, items):
 def push_backups(target_id):
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
     sent = []
-    for p in (USERS_DB, FILES_DB, LOCKS_DB, ADMINS_DB):
+    for p in (USERS_DB, FILES_DB, LOCKS_DB, ADMINS_DB, DRAWS_DB):
         if os.path.exists(p):
             with open(p, "rb") as f:
                 bot.send_document(target_id, f, caption=f"BACKUP | {os.path.basename(p)} | {stamp}")
             sent.append(os.path.basename(p))
     return sent
+
+
+def check_member_safe(chat_id, user_id, retries=2):
+    for _ in range(retries + 1):
+        try:
+            member = bot.get_chat_member(chat_id, user_id)
+            status = getattr(member, "status", None)
+            if status in VALID_MEMBER_STATUSES:
+                if status == "restricted" and getattr(member, "is_member", True) is False:
+                    return False
+                return True
+            return False
+        except Exception as e:
+            msg = str(e).lower()
+            if "retry after" in msg or "too many requests" in msg:
+                wait = getattr(e, "result_params", {}).get("retry_after", 3) if hasattr(e, "result_params") else 3
+                time.sleep(min(float(wait) + 0.5, 15.0))
+                continue
+            return False
+    return False
+
+
+def is_member_of_all_groups(user_id, group_ids):
+    if not group_ids:
+        return True
+    for chat_id in group_ids:
+        if not check_member_safe(chat_id, user_id):
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def save_draw_record(record):
+    data = load_json(DRAWS_DB, {"draws": []})
+    if not isinstance(data, dict) or not isinstance(data.get("draws"), list):
+        data = {"draws": []}
+    data["draws"].append(record)
+    save_json(DRAWS_DB, data)
+
+
+def lottery_worker(admin_id, chat_id, status_msg_id, winners_count):
+    with LOTTERY_LOCK:
+        try:
+            excluded = set(admin_ids())
+            excluded.add(ADMIN_ID)
+            users_raw = load_json(USERS_DB, {})
+            if not isinstance(users_raw, dict):
+                users_raw = {}
+
+            candidates = []
+            for uid_s, u in users_raw.items():
+                if not isinstance(u, dict):
+                    continue
+                try:
+                    uid_int = int(u.get("id", uid_s))
+                except Exception:
+                    continue
+                if uid_int in excluded:
+                    continue
+                candidates.append({
+                    "id": uid_int,
+                    "first_name": u.get("first_name") or "",
+                    "username": u.get("username") or "",
+                })
+
+            total_started = len(candidates)
+            if total_started == 0:
+                bot.edit_message_text(
+                    "❌ هیچ کاربری در لیست قرعه‌کشی ثبت نشده است.",
+                    chat_id,
+                    status_msg_id,
+                )
+                return
+
+            if REQUIRED_GROUPS:
+                eligible = []
+                excluded_count = 0
+                for idx_u, u in enumerate(candidates, 1):
+                    if is_member_of_all_groups(u["id"], REQUIRED_GROUPS):
+                        eligible.append(u)
+                    else:
+                        excluded_count += 1
+
+                    if idx_u % 25 == 0 or idx_u == total_started:
+                        try:
+                            bot.edit_message_text(
+                                f"⏳ بررسی عضویت: {idx_u}/{total_started} | واجد شرایط: {len(eligible)}",
+                                chat_id,
+                                status_msg_id,
+                            )
+                        except Exception:
+                            pass
+            else:
+                eligible = candidates
+                excluded_count = 0
+
+            if not eligible:
+                bot.edit_message_text(
+                    "❌ هیچ کاربر واجد شرایطی پیدا نشد.",
+                    chat_id,
+                    status_msg_id,
+                )
+                return
+
+            actual_count = min(winners_count, len(eligible))
+            pool = eligible.copy()
+            winners = [pool.pop(secrets.randbelow(len(pool))) for _ in range(actual_count)]
+
+            draw_id = secrets.token_hex(4).upper()
+            record = {
+                "draw_id": draw_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "drawn_by": admin_id,
+                "total_started": total_started,
+                "eligible_count": len(eligible),
+                "excluded_count": excluded_count,
+                "requested_winners": winners_count,
+                "actual_winners": actual_count,
+                "groups": REQUIRED_GROUPS,
+                "winners": [w["id"] for w in winners],
+            }
+            save_draw_record(record)
+
+            lines = [
+                f"🎉 <b>نتیجه قرعه‌کشی</b> (کد: <code>{draw_id}</code>)",
+                f"• کل استارت‌خورده‌ها: {total_started}",
+                f"• واجد شرایط: {len(eligible)}",
+            ]
+            if REQUIRED_GROUPS:
+                lines.append(f"• ردشده/خارج از گروه‌ها: {excluded_count}")
+            lines.append("\n<b>برندگان:</b>")
+            for i, w in enumerate(winners, 1):
+                uname = f"@{w['username']}" if w.get("username") else "بدون یوزرنیم"
+                name = w.get("first_name") or "کاربر"
+                lines.append(f"{i}. {name} | {uname} | <code>{w['id']}</code>")
+
+            bot.edit_message_text("\n".join(lines), chat_id, status_msg_id, parse_mode="HTML")
+        except Exception as e:
+            try:
+                bot.edit_message_text(f"❌ خطا در اجرای قرعه‌کشی: {e}", chat_id, status_msg_id)
+            except Exception:
+                pass
 
 
 def get_bucket(cat, sec, code):
@@ -640,9 +793,22 @@ def admin_router(m):
             users = load_json(USERS_DB, {})
             cat = get_catalog()
             locks = get_locks()
+            draws = load_json(DRAWS_DB, {"draws": []})
+            draws_cnt = len(draws.get("draws", [])) if isinstance(draws, dict) else 0
             bot.send_message(
                 m.chat.id,
-                f"📊 آمار ربات\n\n• کاربران: {len(users)}\n• کل فایل‌ها: {count_files(cat)}\n• کانال‌های قفل: {len(locks)}",
+                f"📊 آمار ربات\n\n• کاربران: {len(users)}\n• کل فایل‌ها: {count_files(cat)}\n• کانال‌های قفل: {len(locks)}\n• قرعه‌کشی‌های ثبت‌شده: {draws_cnt}",
+            )
+        elif t == "🎲 قرعه‌کشی":
+            users = load_json(USERS_DB, {})
+            excluded = set(admin_ids())
+            excluded.add(ADMIN_ID)
+            eligible_est = sum(1 for k in users if k.lstrip("-").isdigit() and int(k) not in excluded)
+            set_state(uid, "lottery_count")
+            bot.send_message(
+                m.chat.id,
+                f"🎲 شرکت‌کنندگان بالقوه (استارت‌خورده‌ها بدون ادمین): {eligible_est}\nچند برنده انتخاب شود؟ (مثلاً 1 یا 3)",
+                reply_markup=admin_kb(),
             )
         elif t == "💾 بک‌آپ فوری" and is_super(uid):
             cmd_backup(m)
@@ -686,7 +852,20 @@ def admin_router(m):
         return
     step = st["step"]
 
-    if step == "add_lock":
+    if step == "lottery_count":
+        raw = t.strip()
+        if not raw.isdigit() or int(raw) <= 0:
+            bot.send_message(m.chat.id, "❌ فقط یک عدد مثبت بفرست (مثلاً 1 یا 3).", reply_markup=admin_kb())
+            return
+        winners_count = int(raw)
+        clear_state(uid)
+        status_msg = bot.send_message(m.chat.id, "⏳ در حال آماده‌سازی قرعه‌کشی...", reply_markup=admin_kb())
+        threading.Thread(
+            target=lottery_worker,
+            args=(uid, m.chat.id, status_msg.message_id, winners_count),
+            daemon=True,
+        ).start()
+    elif step == "add_lock":
         parts = [p.strip() for p in t.split("|", 1)]
         ch = parts[0]
         link = parts[1] if len(parts) == 2 else (f"https://t.me/{ch[1:]}" if ch.startswith("@") else "")
